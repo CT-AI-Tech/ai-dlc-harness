@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "code-context-builder",
+  "cases_file": "../code-context-builder/evals/cases.json",
+  "traces_dir": "../code-context-builder/evals/trials",
+  "generated_at": "2026-11-27T16:50:50.691Z",
+  "cases": [
+    {
+      "case_id": "positive-dependency-question",
+      "should_trigger": true,
+      "trials_run": 1,
+      "trials_passed": 0,
+      "pass_rate": 0,
+      "trials": [
+        {
+          "trial_file": "positive-dependency-question.trial1.json",
+          "case_id": "positive-dependency-question",
+          "triggered": false,
+          "should_trigger": true,
+          "trigger_pass": false,
+          "output_pass": false,
+          "pass": false,
+          "details": {
+            "required": [
+              {
+                "pattern": "code-context-builder",
+                "matched": false
+              }
+            ],
+            "forbidden": [],
+            "artifact_check": {
+              "result": "pass",
+              "message": "code-graph.json has 20 node(s) and 30 edge(s).",
+              "files": [
+                "C:\\Projects\\AIPDLC\\ehr-demo-6\\.specify\\code-graph\\code-graph.json"
+              ]
+            },
+            "text_scanned_chars": 130
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "positive-symbol-lookup",
+      "should_trigger": true,
+      "trials_run": 1,
+      "trials_passed": 0,
+      "pass_rate": 0,
+      "trials": [
+        {
+          "trial_file": "positive-symbol-lookup.trial1.json",
+          "case_id": "positive-symbol-lookup",
+          "triggered": false,
+          "should_trigger": true,
+          "trigger_pass": false,
+          "output_pass": false,
+          "pass": false,
+          "details": {
+            "required": [
+              {
+                "pattern": "code-context-builder",
+                "matched": false
+              }
+            ],
+            "forbidden": [],
+            "artifact_check": null,
+            "text_scanned_chars": 84
+          }
+        }
+      ]
+    },
+    {
+      "case_id": "negative-unrelated-naming",
+      "should_trigger": false,
+      "trials_run": 0,
+      "status": "no-trials-found"
+    },
+    {
+      "case_id": "negative-generic-howto",
+      "should_trigger": false,
+      "trials_run": 0,
+      "status": "no-trials-found"
+    }
+  ],
+  "summary": {
+    "total_cases": 4,
+    "cases_with_trials": 2,
+    "cases_fully_passing": 0,
+    "cases_with_no_trials": 2
+  }
+}

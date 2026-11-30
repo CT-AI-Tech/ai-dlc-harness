@@ -15,6 +15,7 @@ applicability_tags: [security, secrets-management, code-generation, credentials]
 owner: security-engineering
 last_reviewed: 2026-11-23
 review_due: 2027-11-23
+automated_checks: [secret-scan]
 summary: >
   API keys, passwords, tokens, and connection strings must never be written
   directly into source code, test fixtures, or committed config files — always a
@@ -53,3 +54,13 @@ categorically different from a hardcoded magic number.
 
 - Confirmation that no hardcoded secret was introduced (or, if one was found and
   removed, that it was rotated, not just deleted).
+
+## Automated checks
+
+`checks/GR-ENG-SECRETS-001/secret-scan.js` (run via `tooling/compliance-checks/run-checks.js`)
+flags recognizable key formats (AWS access keys, private key blocks, Slack/GitHub
+tokens) and `name = "literal"` assignments whose name looks secret-shaped and whose
+value isn't an obvious placeholder or test fixture. Heuristic, not an entropy or
+leaked-credential-database analysis — it misses a secret built at runtime from
+fragments or passed through an unusual config path, and treats a `pass` as "no
+obvious hardcoded secret found," not a guarantee of none.

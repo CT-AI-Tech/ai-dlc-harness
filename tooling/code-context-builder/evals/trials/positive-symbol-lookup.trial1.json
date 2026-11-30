@@ -1,0 +1,121 @@
+{
+  "schema_version": "1.0",
+  "transcript_source": "C:/Users/ADMIN/.claude/projects/c--Projects-AIPDLC-ehr-demo-6/2c13a283-d55e-4aaa-8556-7989b2fab0ae.jsonl",
+  "session_id": "2c13a283-d55e-4aaa-8556-7989b2fab0ae",
+  "window": {
+    "since": null,
+    "until": null,
+    "line_start": 1,
+    "line_end": 12,
+    "main_only": false
+  },
+  "generated_at": "2026-11-27T16:50:37.182Z",
+  "tool_calls": [
+    {
+      "turn_uuid": "f8ca40c3-cf39-48d3-96f2-e2c97ad67e03",
+      "name": "Grep",
+      "summary": "export.*function createApp|export.*createApp in .",
+      "timestamp_called": "2026-11-27T16:50:25.704Z",
+      "timestamp_result": "2026-11-27T16:50:25.826Z",
+      "duration_ms": 122,
+      "is_error": false,
+      "permission_decision": null,
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "feea2581-4f17-4ce8-b69e-55b1e2bb1583",
+      "name": "Grep",
+      "summary": "import.*createApp in .",
+      "timestamp_called": "2026-11-27T16:50:26.112Z",
+      "timestamp_result": "2026-11-27T16:50:26.217Z",
+      "duration_ms": 105,
+      "is_error": false,
+      "permission_decision": null,
+      "is_sidechain": false
+    }
+  ],
+  "turns": [
+    {
+      "turn_uuid": "891d9e71-fa97-4e84-bdc0-09248d466ece",
+      "timestamp": "2026-11-27T16:50:24.846Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 0,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5523,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "f8ca40c3-cf39-48d3-96f2-e2c97ad67e03",
+      "timestamp": "2026-11-27T16:50:25.704Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 1,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5523,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "feea2581-4f17-4ce8-b69e-55b1e2bb1583",
+      "timestamp": "2026-11-27T16:50:26.112Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 1,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 164,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5523,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "75f6995e-b967-4e37-8790-ecdc5f237293",
+      "timestamp": "2026-11-27T16:50:29.071Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 0,
+      "usage": {
+        "input_tokens": 1,
+        "output_tokens": 96,
+        "cache_read_input_tokens": 16310,
+        "cache_creation_input_tokens": 390,
+        "thinking_tokens": 0
+      }
+    }
+  ],
+  "metrics": {
+    "total_tool_calls": 2,
+    "unique_tools": 1,
+    "by_tool": {
+      "Grep": 2
+    },
+    "redundant_calls": [],
+    "redundant_call_count": 0,
+    "errors": [],
+    "error_count": 0,
+    "tokens": {
+      "total_input": 10,
+      "total_output": 278,
+      "total_cache_read": 48671,
+      "total_cache_creation": 16959,
+      "total_thinking": 0,
+      "turns_counted": 4
+    },
+    "total_turns": 4,
+    "avg_tool_calls_per_turn": 0.5,
+    "duration_ms_total": 408
+  }
+}

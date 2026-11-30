@@ -15,6 +15,13 @@
   --status-flagged: #d29922;
   --status-blocked: #f85149;
   --status-unknown: #6e7681;
+  /* Deliberately not reusing a status color — "script-verified" is a
+     different axis (how a status was reached), not a fifth status. */
+  --script-verified: #a371f7;
+  --script-verified-bg: rgba(163, 113, 247, 0.1);
+  /* Agent-process metrics are a third axis again — how the agent worked,
+     not a guardrail status or how one was verified. */
+  --agent-process: #58a6ff;
 }
 
 * { box-sizing: border-box; }
@@ -77,7 +84,88 @@ header h1 { font-size: 16px; margin: 0; }
 }
 .h-right a:hover { background: var(--card); }
 
-main {
+/* --- scorecard: one slim row of counts, same colors as the guardrail/test
+   status dots elsewhere, kept deliberately small so it never competes with
+   the content below for space. Wraps onto a second line in a narrow sidebar
+   rather than overflowing. --- */
+.scorecard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  row-gap: 4px;
+  flex-wrap: wrap;
+  padding: 5px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.scorecard.hidden { display: none; }
+.sc-group { display: inline-flex; align-items: center; gap: 4px; }
+.sc-group-label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 9.5px;
+  margin-right: 1px;
+  white-space: nowrap;
+}
+.sc-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  padding: 0px 5px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #fff;
+}
+.sc-chip.sc-passed { background: var(--status-passed); }
+.sc-chip.sc-flagged { background: var(--status-flagged); color: #1a1300; }
+.sc-chip.sc-blocked { background: var(--status-blocked); }
+.sc-chip.sc-unknown { background: var(--status-unknown); }
+.sc-chip.sc-script { background: var(--script-verified); }
+.sc-chip.sc-ap-calls, .sc-chip.sc-ap-tokens { background: var(--agent-process); }
+.sc-chip.sc-ap-ok { background: var(--status-unknown); }
+
+/* --- top-level tabs: Journey / Skills / Eval. A real tab strip (not VS
+   Code's stacked per-view accordion sections) — one webview view, three
+   client-side-only panels switched by body[data-tab]. --- */
+.top-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 6px 20px 0;
+  border-bottom: 1px solid var(--border);
+}
+.top-tab-btn {
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 14px;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+.top-tab-btn:hover { color: var(--fg); }
+.top-tab-btn.active { color: var(--fg); border-bottom-color: var(--accent); }
+
+/* --- persona sub-tabs, inside the Journey tab only --- */
+.persona-tabs { display: flex; gap: 6px; padding: 10px 20px 0; }
+.persona-tab-btn {
+  font-size: 11.5px;
+  padding: 4px 11px;
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font-family: inherit;
+}
+.persona-tab-btn:hover { border-color: var(--accent); color: var(--fg); }
+.persona-tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#main {
   display: grid;
   grid-template-columns: 1fr 320px;
   gap: 16px;
@@ -85,16 +173,22 @@ main {
   align-items: start;
 }
 
-/* Which panel(s) show depends on the persona view — set via body[data-view].
+/* Which top-level tab shows is set via body[data-tab]; which persona panel
+   shows WITHIN the Journey tab is set via body[data-view], same as before.
    Dev/QA get a single full-width column instead of the Architect's 2-column
    graph+rail layout. */
+body:not([data-tab="journey"]) #main,
+body:not([data-tab="journey"]) .persona-tabs { display: none; }
+body:not([data-tab="skills"]) #skills-panel { display: none; }
+body:not([data-tab="eval"]) #agent-process-panel { display: none; }
+
 #dev-panel, #qa-panel { display: none; }
 body:not([data-view="architect"]) #graph-panel,
 body:not([data-view="architect"]) #guardrails-panel { display: none; }
 body[data-view="dev"] #dev-panel,
 body[data-view="qa"] #qa-panel { display: block; }
-body[data-view="dev"] main,
-body[data-view="qa"] main { grid-template-columns: 1fr; }
+body[data-view="dev"] #main,
+body[data-view="qa"] #main { grid-template-columns: 1fr; }
 
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 10px; }
 
@@ -165,8 +259,16 @@ svg.edges marker path { fill: var(--border); stroke: none; }
   background: var(--card);
 }
 .g-card.binding { border-left-color: var(--binding); }
-.g-row1 { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
-.g-id { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--muted); }
+.g-row1 { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.g-id { font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; color: var(--muted); margin-right: auto; }
+.g-verified, .g-checkable {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+.g-verified { background: var(--script-verified); color: #fff; font-weight: 600; }
+.g-checkable { border: 1px solid var(--script-verified); color: var(--script-verified); }
 .g-tier { font-size: 10.5px; padding: 1px 6px; border-radius: 9px; text-transform: uppercase; letter-spacing: .03em; }
 .g-tier.binding { background: var(--binding); color: #fff; }
 .g-tier.advisory { background: var(--advisory); color: #fff; }
@@ -201,6 +303,58 @@ svg.edges marker path { fill: var(--border); stroke: none; }
 .g-evidence-row { margin-top: 6px; font-size: 11px; }
 .g-evidence-row .g-finding-label { display: inline; }
 
+/* --- deterministic checks: a full, always-visible section, not a chip row
+   whose only detail lived behind a hover tooltip. This is the one place on a
+   card where a script, not the agent, is making the claim — given equal
+   visual weight to g-finding, not buried under it. --- */
+.dc-section {
+  margin-top: 8px;
+  border: 1px solid var(--script-verified);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--script-verified-bg);
+}
+.dc-heading {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--script-verified);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 6px;
+}
+.dc-count { color: var(--muted); font-weight: 400; text-transform: none; margin-left: 2px; }
+.dc-item { padding: 6px 0; border-top: 1px solid var(--border); }
+.dc-item:first-of-type { border-top: none; padding-top: 2px; }
+.dc-item-row { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.dc-check-name {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.dc-badge {
+  font-size: 10px;
+  padding: 1px 8px;
+  border-radius: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dc-badge-pass { background: var(--status-passed); color: #fff; }
+.dc-badge-fail { background: var(--status-blocked); color: #fff; }
+.dc-badge-error { background: var(--status-flagged); color: #1a1300; }
+.dc-script {
+  display: block;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+  color: var(--muted);
+  cursor: pointer;
+  margin-top: 2px;
+}
+.dc-script:hover { color: var(--link); text-decoration: underline; }
+.dc-message { font-size: 11.5px; color: var(--fg); margin-top: 4px; line-height: 1.4; }
+
 footer#notes {
   padding: 10px 20px 18px;
   color: var(--muted);
@@ -219,6 +373,8 @@ footer#notes:empty { display: none; }
   border-bottom: 1px solid var(--border);
 }
 .persona-section-title:not(:first-child) { margin-top: 24px; }
+#constitution-section { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+#constitution-section .persona-section-title { margin-top: 0; }
 .group-section { margin-bottom: 18px; }
 .group-heading {
   font-size: 11.5px;
@@ -275,3 +431,161 @@ footer#notes:empty { display: none; }
 .scenario-status-row.status-not_verified .dot { background: var(--status-flagged); }
 .scenario-status-row.status-not_implemented .dot { background: var(--status-unknown); }
 .scenario-note { color: var(--muted); margin-top: 3px; font-size: 11.5px; }
+
+/* --- skills view: a browsable catalog of .claude/skills/, modeled on a
+   skills-marketplace layout (search + category chips + cards) but honest
+   about what this extension can actually do — copy/open, not invoke. --- */
+.skills-toolbar { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+#skills-search {
+  font-size: 12.5px;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-family: inherit;
+  width: 100%;
+  max-width: 420px;
+}
+.skills-categories { display: flex; gap: 6px; flex-wrap: wrap; }
+.skills-cat-chip {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+  font-family: inherit;
+}
+.skills-cat-chip:hover { border-color: var(--accent); }
+.skills-cat-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.skills-note {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 14px;
+  line-height: 1.5;
+}
+.skills-note code { font-family: var(--vscode-editor-font-family, monospace); }
+#skills-list { display: flex; flex-direction: column; gap: 4px; }
+.skill-count { color: var(--muted); font-weight: 400; }
+.skill-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  padding: 9px 11px;
+  background: var(--card);
+  margin-bottom: 8px;
+}
+.skill-row1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.skill-name { font-weight: 600; cursor: pointer; }
+.skill-name:hover { color: var(--link); }
+.skill-slash {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  color: var(--agent-process);
+  white-space: nowrap;
+}
+.skill-desc { color: var(--muted); margin-top: 4px; font-size: 11.5px; line-height: 1.4; }
+.skill-hint { margin-top: 5px; font-size: 11px; }
+.skill-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.skill-copy-btn {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-family: inherit;
+}
+.skill-copy-btn:hover { background: var(--accent); color: #fff; }
+
+/* --- agent process panel: deterministic tool-call/token metrics mined from
+   the Claude Code transcript by tooling/agent-eval — process/efficiency, not
+   guardrail substance. Shown on every persona view, not gated by data-view.
+   Deliberately compact: one stat line, one row of tool chips, and two
+   columns of collapsible <details> findings — nothing expanded by default
+   except what's already a one-line summary. */
+.agent-process-panel { margin: 0 20px 16px; border-top: 1px solid var(--border); padding-top: 12px; }
+.agent-process-panel.hidden { display: none; }
+.agent-process-panel > h2 { margin-bottom: 8px; }
+
+.ap-stats-line { display: flex; gap: 14px; flex-wrap: wrap; align-items: baseline; margin-bottom: 8px; font-size: 12px; }
+.ap-stat-item strong { font-size: 13px; color: var(--fg); }
+.ap-stat-muted { color: var(--muted); font-size: 11px; }
+
+.ap-tool-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
+.ap-tool-chip {
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--fg);
+}
+.ap-tool-chip b { color: var(--muted); font-weight: 600; margin-left: 3px; }
+
+.ap-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.ap-col-title { font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 5px; }
+.ap-flag-list { display: flex; flex-direction: column; gap: 4px; }
+
+.ap-flag-item {
+  font-size: 11.5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--card);
+}
+.ap-flag-item summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  cursor: pointer;
+  list-style: revert;
+}
+.ap-flag-item[open] summary { border-bottom: 1px solid var(--border); }
+.ap-flag-item.ap-error summary { border-left: 2px solid var(--status-blocked); }
+.ap-flag-summary { color: var(--fg); flex: 1; min-width: 120px; }
+.ap-flag-item .aj-reasoning { padding: 6px 8px; margin-top: 0; }
+.ap-none { font-size: 11.5px; color: var(--muted); }
+.ap-footer { margin-top: 10px; font-size: 11px; color: var(--muted); }
+
+/* --- LLM-judge findings (tier 2), layered onto the tier-1 rows above plus a
+   standalone summary block — a different kind of claim from the mechanical
+   counts, so visually distinct (outlined badges, not solid status dots). --- */
+.aj-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  margin-left: 5px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.aj-verdict-justified, .aj-cause-transient, .aj-te-proportional { border-color: var(--status-passed); color: var(--status-passed); }
+.aj-verdict-wasteful, .aj-cause-approach, .aj-te-high-for-scope { border-color: var(--status-blocked); color: var(--status-blocked); }
+.aj-verdict-uncertain, .aj-cause-unclear, .aj-te-insufficient-context-to-judge { border-color: var(--status-unknown); color: var(--muted); }
+.aj-cause-environment, .aj-te-low-for-scope { border-color: var(--status-flagged); color: var(--status-flagged); }
+.aj-adapted-yes { border-color: var(--script-verified); color: var(--script-verified); }
+.aj-adapted-no { border-color: var(--status-blocked); background: var(--status-blocked); color: #fff; }
+.aj-reasoning { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+
+.aj-summary { margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 10px; }
+.aj-summary-row { display: flex; align-items: center; gap: 6px; }
+.aj-summary-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.aj-pattern { margin-top: 6px; font-size: 11.5px; color: var(--fg); line-height: 1.5; }
+.aj-recs { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.aj-rec { border-left: 2px solid var(--accent); padding-left: 8px; }
+.aj-rec-issue { font-size: 11px; color: var(--muted); }
+.aj-rec-text { font-size: 11.5px; color: var(--fg); margin-top: 2px; }
+.aj-none, .aj-none-block { font-size: 11.5px; color: var(--muted); }
+.aj-none-block { margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 10px; }

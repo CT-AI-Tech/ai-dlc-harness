@@ -1,0 +1,5 @@
+{
+  "tool_calls": [
+    { "name": "Skill", "summary": "code-context-builder :: What's a good name for a new patient-list React component?" }
+  ]
+}

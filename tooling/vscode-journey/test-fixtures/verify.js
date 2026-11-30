@@ -1,7 +1,8 @@
 // Plain-node verification script — no vscode API involved.
 // Run from tooling/vscode-journey/: node test-fixtures/verify.js
+const fs = require("fs");
 const path = require("path");
-const { buildJourneyModel } = require("../out/dataSources");
+const { buildJourneyModel, installBundledSkillIfNeeded } = require("../out/dataSources");
 
 const projectRoot = path.join(__dirname, "sample-project");
 const model = buildJourneyModel(projectRoot);
@@ -119,3 +120,237 @@ const firstScenario = qaModel.testResults.find((r) => r.scenario_index === 1 && 
 assert(firstScenario.evidence_refs?.length === 1, "test-results.json entries must also support evidence_refs");
 
 console.log("\nAll finding/evidence_refs assertions passed.");
+
+console.log("\n--- project-level (constitution-phase, pre-feature) evidence ---");
+// Fixture adds .specify/compliance/sample-project/ (the project's own folder
+// name, matching what the real agent improvised against ehr-demo) alongside
+// the per-feature .specify/compliance/001-sample/ — this must NOT be mistaken
+// for a feature slug just because it's a sibling directory.
+console.log(
+  "architect projectLevelGuardrails:",
+  model.projectLevelGuardrails.map((g) => `${g.id}:${g.evidence ? g.evidence.status : "unchecked"}`)
+);
+assert(model.projectLevelGuardrails.length === 3, "expected 3 constitution-phase guardrails for vertical medical-devices (GR-MD-CLASS-001, GR-MD-CYBER-001, GR-GEN-AUDIT-001)");
+const classGuardrail = model.projectLevelGuardrails.find((g) => g.id === "GR-MD-CLASS-001");
+assert(classGuardrail?.evidence?.status === "passed", "GR-MD-CLASS-001 must round-trip as passed from the project-level evidence file");
+assert(classGuardrail.evidence.evidence_refs?.includes("docs/regulatory/samd-classification.md"), "project-level evidence_refs must round-trip too");
+const auditGuardrail = model.projectLevelGuardrails.find((g) => g.id === "GR-GEN-AUDIT-001");
+assert(auditGuardrail?.evidence?.status === "flagged", "GR-GEN-AUDIT-001 must round-trip as flagged");
+const cyberGuardrail = model.projectLevelGuardrails.find((g) => g.id === "GR-MD-CYBER-001");
+assert(cyberGuardrail && cyberGuardrail.evidence === null, "GR-MD-CYBER-001 has no evidence entry in the fixture — must show as not-yet-checked, not be dropped");
+assert(
+  !model.projectLevelGuardrails.some((g) => g.id === "GR-MD-SDLC-001" || g.id === "GR-MD-TRACE-001"),
+  "development/review-phase guardrails must not leak into the constitution-phase rail"
+);
+
+// Dev/QA views don't show this rail at all — it would just be noise there.
+assert(devModel.projectLevelGuardrails.length === 0, "dev view must not load projectLevelGuardrails");
+assert(qaModel.projectLevelGuardrails.length === 0, "qa view must not load projectLevelGuardrails");
+
+console.log("\nAll project-level evidence assertions passed.");
+
+console.log("\n--- scorecard ---");
+// Architect's scorecard counts BOTH guardrails (6: CLASS/CYBER/SDLC/UX-004/
+// AUDIT/SECRETS) and projectLevelGuardrails (3: CLASS/CYBER/AUDIT) — so
+// CLASS-001 and CYBER-001, each checked at both the project level and again
+// for this specific feature, are deliberately counted twice (two real cards
+// on screen, two real evidence entries, not one guardrail deduplicated).
+console.log("architect scorecard:", JSON.stringify(model.scorecard));
+assert(model.scorecard.tests === null, "architect view must not score tests");
+assert(
+  JSON.stringify(model.scorecard.guardrails) ===
+    JSON.stringify({ passed: 4, flagged: 2, blocked: 1, notChecked: 2, scriptVerified: 1 }),
+  "architect guardrail scorecard must combine guardrails+projectLevelGuardrails (4 passed/2 flagged/1 blocked/2 not-checked/1 script-verified)"
+);
+
+console.log("dev scorecard:", JSON.stringify(devModel.scorecard));
+assert(devModel.scorecard.tests === null, "dev view must not score tests");
+assert(
+  JSON.stringify(devModel.scorecard.guardrails) ===
+    JSON.stringify({ passed: 3, flagged: 1, blocked: 1, notChecked: 1, scriptVerified: 1 }),
+  "dev guardrail scorecard must count only its own 6 guardrails (3 passed/1 flagged/1 blocked/1 not-checked/1 script-verified)"
+);
+
+console.log("qa scorecard:", JSON.stringify(qaModel.scorecard));
+assert(
+  JSON.stringify(qaModel.scorecard.guardrails) ===
+    JSON.stringify({ passed: 1, flagged: 1, blocked: 1, notChecked: 0, scriptVerified: 0 }),
+  "qa guardrail scorecard must count only its own 3 guardrails (1 passed/1 flagged/1 blocked/0 not-checked/0 script-verified — GR-MD-SDLC-001 is development phase, not in qa's review+cross-cutting filter)"
+);
+assert(
+  JSON.stringify(qaModel.scorecard.tests) === JSON.stringify({ passed: 1, failed: 1, notVerified: 1, notImplemented: 1 }),
+  "qa test scorecard must count all 4 fixture test-result entries by status"
+);
+
+console.log("\nAll scorecard assertions passed.");
+
+console.log("\n--- deterministic-check verification (automated_checks + verification/check_results) ---");
+// GR-MD-SDLC-001 has a registered check AND evidence marking it script-verified.
+const sdlcDev = devModel.guardrails.find((g) => g.id === "GR-MD-SDLC-001");
+assert(
+  JSON.stringify(sdlcDev.automated_checks) === JSON.stringify(["safety-class-tag-present"]),
+  "GR-MD-SDLC-001's automated_checks must round-trip from the guardrail index"
+);
+assert(sdlcDev.evidence?.verification === "automated", "GR-MD-SDLC-001's evidence must round-trip verification=automated");
+assert(
+  sdlcDev.evidence?.check_results?.[0]?.check === "safety-class-tag-present" &&
+    sdlcDev.evidence.check_results[0].result === "pass",
+  "GR-MD-SDLC-001's check_results must round-trip the per-script result"
+);
+// GR-ENG-SECRETS-001 has a registered check but NO evidence.verification yet —
+// "checkable" must be distinguishable from "actually verified this run."
+const secretsDev = devModel.guardrails.find((g) => g.id === "GR-ENG-SECRETS-001");
+assert(
+  JSON.stringify(secretsDev.automated_checks) === JSON.stringify(["secret-scan"]),
+  "GR-ENG-SECRETS-001's automated_checks must round-trip even though it hasn't been run this pass"
+);
+assert(
+  secretsDev.evidence?.verification !== "automated",
+  "GR-ENG-SECRETS-001 must NOT be marked automated — it's checkable, not yet script-verified"
+);
+// A guardrail with no automated_checks at all (the common case) must round-trip cleanly too.
+const cyberArchitect = model.guardrails.find((g) => g.id === "GR-MD-CYBER-001");
+assert(
+  !cyberArchitect.automated_checks || cyberArchitect.automated_checks.length === 0,
+  "GR-MD-CYBER-001 has no automated_checks in the fixture — must be absent/empty, not fabricated"
+);
+
+console.log("\nAll deterministic-check verification assertions passed.");
+
+console.log("\n--- agent-trace (process metrics, independent of compliance) ---");
+assert(!!model.agentTrace, "001-sample has an agent-trace.json fixture — must load");
+assert(model.agentTrace.metrics.total_tool_calls === 165, "agent-trace metrics must round-trip unchanged");
+assert(model.agentTrace.metrics.redundant_call_count === 7, "redundant_call_count must round-trip");
+assert(model.agentTrace.metrics.error_count === 7, "error_count must round-trip");
+assert(
+  model.agentTrace.metrics.by_tool.Write === 52,
+  "by_tool breakdown must round-trip per-tool counts"
+);
+
+// 002-second-feature has no agent-trace.json fixture at all — must degrade to
+// null + a note, never throw, same as every other sidecar here.
+const noTraceModel = buildJourneyModel(projectRoot, "specs/002-second-feature");
+assert(noTraceModel.agentTrace === null, "a feature with no agent-trace.json must report agentTrace=null, not throw");
+assert(
+  noTraceModel.notes.some((n) => n.includes("agent-trace.json")),
+  "missing agent-trace.json must produce a human-readable note"
+);
+
+// Agent-trace loading must not depend on compliance-config.yml being present
+// at all — it's a separate concern. Can't easily remove the fixture's config
+// file mid-test, so this is checked structurally instead: loadAgentTrace is
+// called with evidenceDirResolved computed via `compliance?.evidence_dir ||
+// default`, never gated behind `if (compliance)` — see dataSources.ts.
+console.log("agentTrace present on every view mode (same feature, same data, not persona-filtered):");
+const devAgentTrace = buildJourneyModel(projectRoot, null, "dev").agentTrace;
+const qaAgentTrace = buildJourneyModel(projectRoot, null, "qa").agentTrace;
+assert(!!devAgentTrace && devAgentTrace.metrics.total_tool_calls === 165, "dev view must load the same agentTrace data");
+assert(!!qaAgentTrace && qaAgentTrace.metrics.total_tool_calls === 165, "qa view must load the same agentTrace data");
+
+console.log("\nAll agent-trace assertions passed.");
+
+console.log("\n--- agent-judgment (LLM-judge findings over agent-trace) ---");
+assert(!!model.agentJudgment, "001-sample has an agent-judgment.json fixture — must load");
+assert(model.agentJudgment.redundancy_findings.length === 2, "redundancy_findings must round-trip");
+assert(
+  model.agentJudgment.redundancy_findings.find((f) => f.name === "mcp__Claude_Browser__computer")?.verdict === "justified",
+  "a specific redundancy verdict must round-trip unchanged"
+);
+assert(
+  model.agentJudgment.error_findings[0]?.root_cause === "approach" && model.agentJudgment.error_findings[0]?.adapted_well === true,
+  "error_findings root_cause/adapted_well must round-trip"
+);
+assert(model.agentJudgment.token_efficiency.verdict === "proportional", "token_efficiency must round-trip");
+assert(model.agentJudgment.recommendations.length === 1, "recommendations must round-trip");
+
+// 002-second-feature has neither agent-trace.json nor agent-judgment.json —
+// judgment loading must not even be attempted (it's gated on agentTrace
+// existing, since there's nothing to judge without a trace), and must not
+// produce a second, redundant "no judgment" note on top of the "no trace" one.
+assert(noTraceModel.agentJudgment === null, "a feature with no agent-trace.json must report agentJudgment=null too");
+assert(
+  !noTraceModel.notes.some((n) => n.includes("agent-judgment.json")),
+  "judgment loading must be skipped entirely (not just degrade) when there's no trace to judge"
+);
+
+console.log("\nAll agent-judgment assertions passed.");
+
+console.log("\n--- skills view (.claude/skills/ catalog) ---");
+// Skills loading is view-specific — same reasoning as flightPlan/testResults.
+// Must be empty on every non-skills view, never leak into their notes either.
+assert(model.skills.length === 0, "architect view must not load skills");
+assert(devModel.skills.length === 0, "dev view must not load skills");
+assert(qaModel.skills.length === 0, "qa view must not load skills");
+assert(
+  !model.notes.some((n) => n.includes(".claude/skills")),
+  "non-skills views must not surface a skills-related note"
+);
+
+const skillsModel = buildJourneyModel(projectRoot, null, "skills");
+console.log("viewMode:", skillsModel.viewMode);
+console.log(
+  "skills:",
+  skillsModel.skills.map((s) => `${s.name} [${s.category}]${s.userInvocable ? "" : " (model-only)"}`)
+);
+assert(skillsModel.viewMode === "skills", "viewMode must round-trip");
+assert(skillsModel.skills.length === 4, "expected 4 fixture skills (speckit-plan, code-context-builder, hidden-helper, no-frontmatter-skill)");
+assert(skillsModel.flightPlan === null, "skills view must not load flightPlan");
+assert(skillsModel.guardrails.length === 0, "skills view must not load guardrails");
+assert(skillsModel.agentTrace === null, "skills view must not load agentTrace");
+
+const speckitPlanSkill = skillsModel.skills.find((s) => s.id === "speckit-plan");
+assert(speckitPlanSkill.category === "Speckit Lifecycle", "a speckit-* id must default to the Speckit Lifecycle category");
+assert(speckitPlanSkill.argumentHint === "Planning context or constraints", "argument-hint must round-trip");
+assert(speckitPlanSkill.userInvocable === true, "user-invocable:true must round-trip");
+
+const ccbSkill = skillsModel.skills.find((s) => s.id === "code-context-builder");
+assert(ccbSkill.category === "Harness Tools", "an explicit metadata.category must override the id-prefix default");
+
+const hiddenSkill = skillsModel.skills.find((s) => s.id === "hidden-helper");
+assert(hiddenSkill.userInvocable === false, "user-invocable:false must round-trip, not default to true");
+
+const noFrontmatterSkill = skillsModel.skills.find((s) => s.id === "no-frontmatter-skill");
+assert(!!noFrontmatterSkill, "a SKILL.md with no frontmatter block at all must still load, not crash or be skipped");
+assert(noFrontmatterSkill.name === "no-frontmatter-skill", "name must default to the directory name when frontmatter is absent");
+assert(noFrontmatterSkill.description === "", "description must default to empty string, never fabricated from the body text");
+assert(noFrontmatterSkill.userInvocable === true, "user-invocable must default to true (Claude Code's own default) when absent");
+assert(noFrontmatterSkill.category === "Harness Tools", "a non-speckit-* id with no declared category must default to Harness Tools");
+
+console.log("\nAll skills-view assertions passed.");
+
+console.log("\n--- bundled-skill auto-install (installBundledSkillIfNeeded) ---");
+const scratchRoot = path.join(__dirname, "install-scratch");
+fs.rmSync(scratchRoot, { recursive: true, force: true });
+fs.mkdirSync(scratchRoot, { recursive: true });
+const bundledV1 = path.join(__dirname, "bundled-skill-v1");
+const bundledV2 = path.join(__dirname, "bundled-skill-v2");
+const installedSkillMd = path.join(scratchRoot, ".claude", "skills", "test-skill", "SKILL.md");
+
+const r1 = installBundledSkillIfNeeded(scratchRoot, bundledV1, "test-skill");
+assert(r1 === "installed", `first install must report "installed", got "${r1}"`);
+assert(fs.existsSync(installedSkillMd), "SKILL.md must actually be copied to .claude/skills/test-skill/");
+assert(fs.readFileSync(installedSkillMd, "utf8").includes("v1 body"), "copied content must match the bundled v1 source");
+
+const r2 = installBundledSkillIfNeeded(scratchRoot, bundledV1, "test-skill");
+assert(r2 === "unchanged", `re-running with the same bundled version must report "unchanged", got "${r2}"`);
+
+const r3 = installBundledSkillIfNeeded(scratchRoot, bundledV2, "test-skill");
+assert(r3 === "updated", `a strictly newer bundled version must report "updated", got "${r3}"`);
+assert(fs.readFileSync(installedSkillMd, "utf8").includes("v2 body"), "the on-disk copy must now be the v2 content");
+
+// Simulate a person's own newer/customized copy (e.g. version bumped by hand,
+// or a future extension version's skill) — must never be clobbered by an
+// older or equal bundled version.
+fs.writeFileSync(
+  installedSkillMd,
+  '---\nname: "test-skill"\nmetadata:\n  version: "9.9.9"\n---\n\ncustomized body.\n'
+);
+const r4 = installBundledSkillIfNeeded(scratchRoot, bundledV2, "test-skill");
+assert(r4 === "unchanged", `a newer on-disk version must never be overwritten by an older bundled one, got "${r4}"`);
+assert(fs.readFileSync(installedSkillMd, "utf8").includes("customized body"), "the customized/newer copy must survive untouched");
+
+const r5 = installBundledSkillIfNeeded(scratchRoot, path.join(__dirname, "no-such-bundle"), "test-skill");
+assert(r5 === "bundle-missing", `a missing bundle source must report "bundle-missing", got "${r5}"`);
+
+fs.rmSync(scratchRoot, { recursive: true, force: true });
+console.log("\nAll bundled-skill auto-install assertions passed.");

@@ -1,13 +1,42 @@
 import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
-import { buildJourneyModel, JourneyModel, ViewMode } from "./dataSources";
+import { buildJourneyModel, installBundledSkillIfNeeded, JourneyModel } from "./dataSources";
+
+// Skills this extension ships with and installs into a workspace's own
+// .claude/skills/ on activation, so they're available as /<id> without a
+// manual copy step. Add future bundled skills to this list — the install
+// logic itself (installBundledSkillIfNeeded) is already generic.
+const BUNDLED_SKILLS = ["code-context-builder"];
+
+function installBundledSkills(
+  workspaceRoot: string,
+  extensionUri: vscode.Uri,
+  output: vscode.OutputChannel
+) {
+  const enabled = vscode.workspace
+    .getConfiguration("aidlcJourney")
+    .get<boolean>("installBundledSkills", true);
+  if (!enabled) return;
+
+  for (const skillId of BUNDLED_SKILLS) {
+    const bundledDir = vscode.Uri.joinPath(extensionUri, "resources", "skills", skillId).fsPath;
+    const result = installBundledSkillIfNeeded(workspaceRoot, bundledDir, skillId);
+    if (result === "installed") {
+      output.appendLine(`[skills] installed bundled skill "${skillId}" into .claude/skills/${skillId}/`);
+    } else if (result === "updated") {
+      output.appendLine(`[skills] updated bundled skill "${skillId}" in .claude/skills/${skillId}/ to a newer version`);
+    } else if (result === "bundle-missing") {
+      output.appendLine(`[skills] WARNING: bundled skill "${skillId}" is missing from the extension package (${bundledDir})`);
+    }
+  }
+}
 
 /**
- * One feature selection shared across all three persona views (Architect,
- * Dev, QA) — so picking a feature in one view's switcher keeps the other two
- * in sync, since they're all different lenses on the same feature. Still
- * purely in-memory: never writes .specify/feature.json (see JourneyViewProvider).
+ * One feature selection shared across the Architect/Dev/QA sub-tabs — so
+ * picking a feature in one keeps the others in sync, since they're all
+ * different lenses on the same feature. Purely in-memory: never writes
+ * .specify/feature.json (see JourneyViewProvider).
  */
 class FeatureSelector {
   private selected: string | null = null;
@@ -34,29 +63,29 @@ export function activate(context: vscode.ExtensionContext) {
     `[activate] AI-DLC Journey extension host started (pid ${process.pid}).`
   );
 
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (workspaceRoot) {
+    installBundledSkills(workspaceRoot, context.extensionUri, output);
+  }
+
   const featureSelector = new FeatureSelector();
-  const providers = [
-    new JourneyViewProvider("architect", context.extensionUri, output, featureSelector),
-    new JourneyViewProvider("dev", context.extensionUri, output, featureSelector),
-    new JourneyViewProvider("qa", context.extensionUri, output, featureSelector),
-  ];
+  const provider = new JourneyViewProvider(context.extensionUri, output, featureSelector);
 
   context.subscriptions.push(
-    ...providers.map((p) =>
-      vscode.window.registerWebviewViewProvider(p.viewId, p)
-    ),
-    vscode.commands.registerCommand("aidlcJourney.refresh", () =>
-      providers.forEach((p) => p.refresh())
-    )
+    vscode.window.registerWebviewViewProvider(provider.viewId, provider),
+    vscode.commands.registerCommand("aidlcJourney.refresh", () => provider.refresh())
   );
 
   // Watch exactly the files a Speckit hook run (via the compliance-check
   // skill) or a manual Flight Plan export touches. Any change re-pushes a
-  // fresh model into every already-open sidebar view — no re-opening, no
+  // fresh combined payload into the already-open view — no re-opening, no
   // re-running a command by hand.
   const watchedGlobs = [
     "**/.specify/compliance/**/guardrails-applied.json",
     "**/.specify/compliance/**/test-results.json",
+    "**/.specify/compliance/**/agent-trace.json",
+    "**/.specify/compliance/**/agent-judgment.json",
+    "**/.claude/skills/**/SKILL.md",
     "**/specs/**/flight-plan.json",
     "**/specs/**/plan.md",
     "**/specs/**/tasks.md",
@@ -66,7 +95,7 @@ export function activate(context: vscode.ExtensionContext) {
   let debounceTimer: NodeJS.Timeout | undefined;
   const scheduleRefresh = () => {
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => providers.forEach((p) => p.refresh()), 300);
+    debounceTimer = setTimeout(() => provider.refresh(), 300);
   };
   for (const glob of watchedGlobs) {
     const watcher = vscode.workspace.createFileSystemWatcher(glob);
@@ -77,24 +106,35 @@ export function activate(context: vscode.ExtensionContext) {
   }
 }
 
-const VIEW_IDS: Record<ViewMode, string> = {
-  architect: "aidlcJourney.architectView",
-  dev: "aidlcJourney.devView",
-  qa: "aidlcJourney.qaView",
-};
+/**
+ * One payload covering every tab the webview renders — Journey (with its
+ * Architect/Dev/QA sub-tabs), Skills, and Eval (Agent Process). Each
+ * sub-model is a full JourneyModel built the same way the old per-view
+ * providers built theirs; the only thing that changed is WHERE the
+ * tab-switching happens (client-side in app.js now, not by resolving a
+ * different VS Code view). Skills and the agent-trace/judgment data don't
+ * actually vary by persona, but building one JourneyModel per viewMode (vs.
+ * threading a parallel "give me everything" code path through dataSources.ts)
+ * keeps every existing loader/filter function completely unchanged.
+ */
+interface CombinedPayload {
+  architect: JourneyModel | { notes: string[] };
+  dev: JourneyModel | { notes: string[] };
+  qa: JourneyModel | { notes: string[] };
+  skills: JourneyModel | { notes: string[] };
+}
+
+const MAIN_VIEW_ID = "aidlcJourney.mainView";
 
 class JourneyViewProvider implements vscode.WebviewViewProvider {
-  public readonly viewId: string;
+  public readonly viewId = MAIN_VIEW_ID;
   private view: vscode.WebviewView | undefined;
 
   constructor(
-    private readonly viewMode: ViewMode,
     private readonly extensionUri: vscode.Uri,
     private readonly output: vscode.OutputChannel,
     private readonly featureSelector: FeatureSelector
   ) {
-    this.viewId = VIEW_IDS[viewMode];
-    // Any view's switcher changes the shared selection; every view refreshes.
     featureSelector.onChange(() => this.refresh());
   }
 
@@ -106,13 +146,11 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "webview")],
     };
 
-    const model = this.buildModelForActiveWorkspace();
-    webviewView.webview.html = this.renderHtml(webviewView.webview, model);
+    const payload = this.buildPayloadForActiveWorkspace();
+    webviewView.webview.html = this.renderHtml(webviewView.webview, payload);
 
     webviewView.webview.onDidReceiveMessage((message) => {
-      this.output.appendLine(
-        `[message from webview:${this.viewMode}] ${JSON.stringify(message)?.slice(0, 200)}`
-      );
+      this.output.appendLine(`[message from webview] ${JSON.stringify(message)?.slice(0, 200)}`);
       if (message?.type === "openFile" && typeof message.path === "string") {
         // evidence_refs can be a URL (a PR link, a CI run) as well as a file
         // path — open it the right way rather than treating a URL as a path.
@@ -127,14 +165,21 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
           : path.join(root, message.path);
         vscode.commands.executeCommand("vscode.open", vscode.Uri.file(abs));
       } else if (message?.type === "ready") {
-        // webview finished its own setup; send the current model once more
+        // webview finished its own setup; send the current payload once more
         // in case it loaded after resolveWebviewView's initial HTML render.
         this.refresh();
+      } else if (message?.type === "copySkill" && typeof message.name === "string") {
+        // The only honest action available here: there is no documented API
+        // for one VS Code extension to insert text into, or invoke a skill
+        // inside, Claude Code's own chat input from the outside. Copy +
+        // paste is the real mechanism, not a placeholder for something
+        // smarter we didn't get to.
+        vscode.env.clipboard.writeText(`/${message.name}`);
+        vscode.window.setStatusBarMessage(`Copied /${message.name} — paste it into Claude's chat.`, 4000);
       } else if (message?.type === "selectFeature") {
-        // View-only, and shared across all three persona views: this never
-        // touches .specify/feature.json. Browsing several devs' plans must
-        // not redirect what the next /speckit-plan a dev runs actually
-        // targets.
+        // View-only: this never touches .specify/feature.json. Browsing
+        // several devs' plans must not redirect what the next /speckit-plan
+        // a dev runs actually targets.
         this.featureSelector.set(
           typeof message.featureDirectory === "string" && message.featureDirectory
             ? message.featureDirectory
@@ -151,8 +196,8 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
 
   refresh() {
     if (!this.view) return;
-    const model = this.buildModelForActiveWorkspace();
-    this.view.webview.postMessage({ type: "model", model });
+    const payload = this.buildPayloadForActiveWorkspace();
+    this.view.webview.postMessage({ type: "model", payload });
   }
 
   private activeWorkspaceRoot(): string | null {
@@ -160,15 +205,22 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     return folders && folders.length > 0 ? folders[0].uri.fsPath : null;
   }
 
-  private buildModelForActiveWorkspace(): JourneyModel | { notes: string[] } {
+  private buildPayloadForActiveWorkspace(): CombinedPayload {
     const root = this.activeWorkspaceRoot();
     if (!root) {
-      return { notes: ["Open a Speckit project folder to see its journey here."] };
+      const notes = { notes: ["Open a Speckit project folder to see its journey here."] };
+      return { architect: notes, dev: notes, qa: notes, skills: notes };
     }
-    return buildJourneyModel(root, this.featureSelector.get(), this.viewMode);
+    const featureOverride = this.featureSelector.get();
+    return {
+      architect: buildJourneyModel(root, featureOverride, "architect"),
+      dev: buildJourneyModel(root, featureOverride, "dev"),
+      qa: buildJourneyModel(root, featureOverride, "qa"),
+      skills: buildJourneyModel(root, featureOverride, "skills"),
+    };
   }
 
-  private renderHtml(webview: vscode.Webview, model: unknown): string {
+  private renderHtml(webview: vscode.Webview, payload: CombinedPayload): string {
     const webviewDir = vscode.Uri.joinPath(this.extensionUri, "webview");
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(webviewDir, "app.js"));
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(webviewDir, "styles.css"));
@@ -179,7 +231,7 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     return html
       .replace("__SCRIPT_URI__", scriptUri.toString())
       .replace("__STYLE_URI__", styleUri.toString())
-      .replace("__MODEL_JSON__", JSON.stringify(model).replace(/</g, "\\u003c"));
+      .replace("__MODEL_JSON__", JSON.stringify(payload).replace(/</g, "\\u003c"));
   }
 }
 

@@ -1,0 +1,7 @@
+{
+  "tool_calls": [
+    { "name": "Skill", "summary": "code-context-builder :: What does backend/src/patients/patients-router.ts depend on, and what imports it?" },
+    { "name": "Bash", "summary": "node .claude/skills/code-context-builder/scripts/build-graph.js --project .", "result_summary": "[code-context-builder] 38 file(s), 56 resolved local import edge(s), 16 external package(s)" },
+    { "name": "Bash", "summary": "node .claude/skills/code-context-builder/scripts/query-graph.js --graph .specify/code-graph/code-graph.json --file backend/src/patients/patients-router.ts" }
+  ]
+}

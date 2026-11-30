@@ -1,8 +1,8 @@
 {
   "name": "aidlc-journey",
   "displayName": "AI-DLC Journey",
-  "description": "Visual, persona-based views (Architect, Dev/Lead, QA) for a Speckit project using the AI-DLC compliance harness — guardrails, design plan, and test verification, live and always current.",
-  "version": "0.2.2",
+  "description": "Journey/Skills/Eval tabs for a Speckit project using the AI-DLC compliance harness — guardrails, design plan, test verification, skills catalog, and agent-process metrics, live and always current.",
+  "version": "0.10.0",
   "publisher": "ct-ai-tech",
   "license": "UNLICENSED",
   "private": true,
@@ -11,9 +11,7 @@
   },
   "categories": ["Other"],
   "activationEvents": [
-    "onView:aidlcJourney.architectView",
-    "onView:aidlcJourney.devView",
-    "onView:aidlcJourney.qaView",
+    "onView:aidlcJourney.mainView",
     "workspaceContains:.specify"
   ],
   "main": "./out/extension.js",
@@ -30,18 +28,8 @@
     "views": {
       "aidlcJourney": [
         {
-          "id": "aidlcJourney.architectView",
-          "name": "Architect",
-          "type": "webview"
-        },
-        {
-          "id": "aidlcJourney.devView",
-          "name": "Dev / Lead",
-          "type": "webview"
-        },
-        {
-          "id": "aidlcJourney.qaView",
-          "name": "QA",
+          "id": "aidlcJourney.mainView",
+          "name": "AI-DLC Journey",
           "type": "webview"
         }
       ]
@@ -53,11 +41,21 @@
         "icon": "$(refresh)"
       }
     ],
+    "configuration": {
+      "title": "AI-DLC Journey",
+      "properties": {
+        "aidlcJourney.installBundledSkills": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically install/update this extension's bundled skills (e.g. code-context-builder) into the workspace's .claude/skills/ so they're available as /<name> in Claude Code's chat. Never overwrites a skill whose on-disk version is equal to or newer than the bundled one."
+        }
+      }
+    },
     "menus": {
       "view/title": [
         {
           "command": "aidlcJourney.refresh",
-          "when": "view == aidlcJourney.architectView || view == aidlcJourney.devView || view == aidlcJourney.qaView",
+          "when": "view == aidlcJourney.mainView",
           "group": "navigation"
         }
       ]

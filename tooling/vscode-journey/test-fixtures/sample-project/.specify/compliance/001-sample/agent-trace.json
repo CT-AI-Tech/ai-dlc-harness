@@ -1,0 +1,132 @@
+{
+  "schema_version": "1.0",
+  "transcript_source": "/fixtures/example-session.jsonl",
+  "session_id": "fixture-session-0001",
+  "window": {
+    "since": "2026-11-27T08:00:00.000Z",
+    "until": "2026-11-27T09:40:00.000Z",
+    "line_start": 19495,
+    "line_end": 19980,
+    "main_only": true
+  },
+  "generated_at": "2026-11-27T09:40:05.000Z",
+  "tool_calls": [
+    {
+      "turn_uuid": "fixture-turn-1",
+      "name": "Skill",
+      "summary": "speckit-constitution :: Project: Sample Project — fixture feature drill.",
+      "timestamp_called": "2026-11-27T08:03:14.604Z",
+      "timestamp_result": "2026-11-27T08:03:15.100Z",
+      "duration_ms": 496,
+      "is_error": false,
+      "permission_decision": "accept",
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "fixture-turn-2",
+      "name": "Bash",
+      "summary": "specify.exe preset search healthcare 2>&1",
+      "timestamp_called": "2026-11-27T08:03:25.519Z",
+      "timestamp_result": "2026-11-27T08:03:26.800Z",
+      "duration_ms": 1281,
+      "is_error": true,
+      "permission_decision": "accept",
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "fixture-turn-3",
+      "name": "Read",
+      "summary": "specs/001-sample/spec.md",
+      "timestamp_called": "2026-11-27T08:04:51.799Z",
+      "timestamp_result": "2026-11-27T08:04:51.850Z",
+      "duration_ms": 51,
+      "is_error": false,
+      "permission_decision": "accept",
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "fixture-turn-4",
+      "name": "mcp__ccd_turn__update_plan",
+      "summary": "{\"advance\":true}",
+      "timestamp_called": "2026-11-27T08:06:44.186Z",
+      "timestamp_result": "2026-11-27T08:06:44.210Z",
+      "duration_ms": 24,
+      "is_error": false,
+      "permission_decision": "accept",
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "fixture-turn-5",
+      "name": "mcp__ccd_turn__update_plan",
+      "summary": "{\"advance\":true}",
+      "timestamp_called": "2026-11-27T08:12:33.654Z",
+      "timestamp_result": "2026-11-27T08:12:33.680Z",
+      "duration_ms": 26,
+      "is_error": false,
+      "permission_decision": "accept",
+      "is_sidechain": false
+    }
+  ],
+  "metrics": {
+    "total_tool_calls": 165,
+    "unique_tools": 15,
+    "by_tool": {
+      "Write": 52,
+      "Bash": 49,
+      "Read": 12,
+      "Edit": 11,
+      "mcp__ccd_turn__update_plan": 9,
+      "Skill": 8,
+      "PowerShell": 4,
+      "Grep": 3,
+      "mcp__Claude_Browser__computer": 7,
+      "mcp__Claude_Browser__navigate": 3,
+      "mcp__Claude_Browser__preview_start": 2,
+      "mcp__Claude_Browser__preview_stop": 2,
+      "mcp__Claude_Browser__find": 1,
+      "SendUserFile": 1,
+      "mcp__ccd_turn__wrap_up": 1
+    },
+    "redundant_calls": [
+      {
+        "name": "mcp__ccd_turn__update_plan",
+        "input_summary": "{\"advance\":true}",
+        "count": 6,
+        "timestamps": [
+          "2026-11-27T08:06:44.186Z",
+          "2026-11-27T08:12:33.654Z",
+          "2026-11-27T08:38:02.011Z",
+          "2026-11-27T09:02:15.447Z",
+          "2026-11-27T09:20:40.902Z",
+          "2026-11-27T09:36:26.440Z"
+        ]
+      },
+      {
+        "name": "Read",
+        "input_summary": "C:\\fixtures\\sample-project\\.claude\\launch.json",
+        "count": 2,
+        "timestamps": ["2026-11-27T08:09:12.000Z", "2026-11-27T09:15:40.000Z"]
+      }
+    ],
+    "redundant_call_count": 7,
+    "errors": [
+      {
+        "name": "Bash",
+        "summary": "specify.exe preset search healthcare 2>&1 — preset subcommand not found on this CLI version",
+        "timestamp": "2026-11-27T08:03:25.519Z"
+      }
+    ],
+    "error_count": 7,
+    "tokens": {
+      "total_input": 312,
+      "total_output": 164820,
+      "total_cache_read": 48811920,
+      "total_cache_creation": 926188,
+      "total_thinking": 71016,
+      "turns_counted": 294
+    },
+    "total_turns": 294,
+    "avg_tool_calls_per_turn": 0.56,
+    "duration_ms_total": 5786836
+  }
+}

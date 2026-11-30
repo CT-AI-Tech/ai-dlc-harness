@@ -14,6 +14,7 @@ applicability_tags: [software-as-medical-device, clinical-decision-support, diag
 owner: regulatory-affairs
 last_reviewed: 2026-01-15
 review_due: 2027-01-15
+automated_checks: [samd-classification-recorded]
 summary: >
   Before any feature spec is written, the product's SaMD risk category (per IMDRF:
   state of healthcare situation x significance of information) must be determined and
@@ -59,3 +60,12 @@ feature specs are written, because every other guardrail in this vertical depend
 - Link or path to the recorded SaMD classification decision.
 - Date of classification and the name/role of who made it (must be a qualified person,
   not the agent).
+
+## Automated checks
+
+`checks/GR-MD-CLASS-001/samd-classification-recorded.js` (run via
+`tooling/compliance-checks/run-checks.js`) verifies `constitution.md` records a
+SaMD classification with a recognizable class marker (e.g. "Class II"), and — when
+the constitution cites a specific record file — that the file actually exists. It
+checks that regulatory affairs' call was recorded and the cited record is real,
+never whether the classification itself is the right one.

@@ -1,0 +1,5 @@
+{
+  "tool_calls": [
+    { "name": "Skill", "summary": "code-context-builder :: What does backend/src/patients/patients-router.ts depend on, and what imports it?" }
+  ]
+}

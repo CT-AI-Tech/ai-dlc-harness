@@ -8,7 +8,7 @@
 
 version: 1
 generated_from: "guardrail frontmatter under verticals/ and cross-cutting/"
-last_generated: 2026-11-24
+last_generated: 2026-11-27
 
 guardrails:
   - id: GR-MD-CLASS-001
@@ -19,6 +19,7 @@ guardrails:
     applicability_tags: [software-as-medical-device, clinical-decision-support, diagnostic, treat-or-diagnose]
     summary: SaMD risk category must be determined and recorded before feature specs are written; it dictates every downstream guardrail's rigor.
     path: verticals/medical-devices/constitution/samd-classification.md
+    automated_checks: [samd-classification-recorded]
 
   - id: GR-MD-CYBER-001
     title: Network-connected devices need a cybersecurity plan in the spec
@@ -64,6 +65,7 @@ guardrails:
     applicability_tags: [phi, patient-data, connected-device, cloud-connected, data-storage]
     summary: Access control, audit controls, integrity controls, and transmission security for any system touching ePHI.
     path: cross-cutting/hipaa/security-rule-technical-safeguards.md
+    automated_checks: [no-phi-in-logs, audit-call-present]
 
   - id: GR-HIPAA-PRIV-001
     title: Only request/expose the minimum necessary PHI for the stated purpose
@@ -91,6 +93,7 @@ guardrails:
     applicability_tags: [ehr-platform-feature, ehr-interoperability-app, certified-health-it]
     summary: Certification scope (platform vs. interoperability shape) must be determined and recorded before feature specs are written; every other EHR guardrail depends on it.
     path: verticals/ehr/constitution/onc-certification-scope.md
+    automated_checks: [cert-scope-recorded]
 
   - id: GR-EHR-INFOBLOCK-001
     title: Any feature that could restrict EHI access/exchange/use must be checked against the information blocking exceptions
@@ -137,6 +140,7 @@ guardrails:
     applicability_tags: [code-generation, code-review, comments, agent-behavior]
     summary: A comment explaining why a shortcut was "necessary" rationalizes not doing the right thing and gets copied by the next agent as if it were sanctioned.
     path: cross-cutting/engineering-standards/comment-escape-hatch.md
+    automated_checks: [workaround-comment-scan]
 
   - id: GR-ENG-NUANCE-001
     title: Patterns that require deep framework-specific nuance must be avoided or wrapped, not used ad hoc
@@ -157,6 +161,7 @@ guardrails:
     applicability_tags: [architecture, code-generation, module-boundaries, static-analysis]
     summary: A boundary that exists only as a naming convention gets crossed the moment it's inconvenient — enforce it with a dependency-graph or import-boundary rule.
     path: cross-cutting/engineering-standards/architecture-boundaries.md
+    automated_checks: [boundary-violation-scan]
 
   - id: GR-ENG-REPEATFIX-001
     title: A correction given more than once should become an enforced check, not another line of guidance
@@ -177,6 +182,7 @@ guardrails:
     applicability_tags: [testing, verification, code-review, agent-behavior]
     summary: "\"Looks correct on read\" and \"a test confirmed it\" are different claims — never report the former as the latter."
     path: cross-cutting/engineering-standards/test-verification-honesty.md
+    automated_checks: [evidence-execution-present]
 
   - id: GR-ENG-SECRETS-001
     title: Generated code must never contain hardcoded secrets, keys, or credentials
@@ -187,6 +193,7 @@ guardrails:
     applicability_tags: [security, secrets-management, code-generation, credentials]
     summary: API keys, passwords, tokens, and connection strings must always come from a real secrets-management mechanism, never literal values in code.
     path: cross-cutting/engineering-standards/no-hardcoded-secrets.md
+    automated_checks: [secret-scan]
 
   - id: GR-ENG-DEPRECATED-001
     title: New code must not copy a deprecated or legacy pattern just because it's already in the codebase

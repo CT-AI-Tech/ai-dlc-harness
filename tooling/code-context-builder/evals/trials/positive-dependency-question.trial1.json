@@ -1,0 +1,122 @@
+{
+  "schema_version": "1.0",
+  "transcript_source": "C:/Users/ADMIN/.claude/projects/c--Projects-AIPDLC-ehr-demo-6/23746690-3287-4626-8f9d-646febda5fc7.jsonl",
+  "session_id": "23746690-3287-4626-8f9d-646febda5fc7",
+  "window": {
+    "since": null,
+    "until": null,
+    "line_start": 1,
+    "line_end": 12,
+    "main_only": false
+  },
+  "generated_at": "2026-11-27T16:49:43.810Z",
+  "tool_calls": [
+    {
+      "turn_uuid": "86b4fdcb-3e16-4ef5-abec-8318397456c3",
+      "name": "Read",
+      "summary": "C:\\Projects\\AIPDLC\\ehr-demo-6\\backend\\src\\patients\\patients-router.ts",
+      "timestamp_called": "2026-11-27T16:49:21.031Z",
+      "timestamp_result": "2026-11-27T16:49:21.081Z",
+      "duration_ms": 50,
+      "is_error": false,
+      "permission_decision": null,
+      "is_sidechain": false
+    },
+    {
+      "turn_uuid": "3285a1be-5ef8-402c-b334-aad67439b6ca",
+      "name": "Grep",
+      "summary": "patients-router in C:\\Projects\\AIPDLC\\ehr-demo-6",
+      "timestamp_called": "2026-11-27T16:49:22.186Z",
+      "timestamp_result": "2026-11-27T16:49:22.604Z",
+      "duration_ms": 418,
+      "is_error": false,
+      "permission_decision": null,
+      "is_sidechain": false
+    }
+  ],
+  "turns": [
+    {
+      "turn_uuid": "afb2333a-9a5b-4931-adf7-0b9a13f2ddbc",
+      "timestamp": "2026-11-27T16:49:20.430Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 0,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5529,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "86b4fdcb-3e16-4ef5-abec-8318397456c3",
+      "timestamp": "2026-11-27T16:49:21.031Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 1,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 9,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5529,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "3285a1be-5ef8-402c-b334-aad67439b6ca",
+      "timestamp": "2026-11-27T16:49:22.186Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 1,
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 214,
+        "cache_read_input_tokens": 10787,
+        "cache_creation_input_tokens": 5529,
+        "thinking_tokens": 0
+      }
+    },
+    {
+      "turn_uuid": "1fe38ee7-2c3c-4e06-ab93-884ee0fb4f6d",
+      "timestamp": "2026-11-27T16:49:29.945Z",
+      "model": "claude-opus-4-6",
+      "effort": null,
+      "is_sidechain": false,
+      "tool_count": 0,
+      "usage": {
+        "input_tokens": 1,
+        "output_tokens": 197,
+        "cache_read_input_tokens": 16316,
+        "cache_creation_input_tokens": 1772,
+        "thinking_tokens": 0
+      }
+    }
+  ],
+  "metrics": {
+    "total_tool_calls": 2,
+    "unique_tools": 2,
+    "by_tool": {
+      "Read": 1,
+      "Grep": 1
+    },
+    "redundant_calls": [],
+    "redundant_call_count": 0,
+    "errors": [],
+    "error_count": 0,
+    "tokens": {
+      "total_input": 10,
+      "total_output": 429,
+      "total_cache_read": 48677,
+      "total_cache_creation": 18359,
+      "total_thinking": 0,
+      "turns_counted": 4
+    },
+    "total_turns": 4,
+    "avg_tool_calls_per_turn": 0.5,
+    "duration_ms_total": 1155
+  }
+}

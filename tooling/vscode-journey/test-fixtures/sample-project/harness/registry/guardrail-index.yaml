@@ -26,6 +26,7 @@ guardrails:
     applicability_tags: [software-as-medical-device, connected-device]
     summary: Safety class (A/B/C) determines required rigor for generated tests, docs, and traceability.
     path: verticals/medical-devices/development/software-lifecycle-iec62304.md
+    automated_checks: [safety-class-tag-present]
 
   - id: GR-MD-UX-004
     title: Denial/error states need plain-language explanations
@@ -63,6 +64,7 @@ guardrails:
     applicability_tags: [security, secrets-management, code-generation]
     summary: API keys, passwords, tokens, and connection strings must come from a real secrets-management mechanism.
     path: cross-cutting/engineering-standards/no-hardcoded-secrets.md
+    automated_checks: [secret-scan]
 
   - id: GR-ENG-TESTHONESTY-001
     title: A test-passing claim must be backed by an observed test execution
