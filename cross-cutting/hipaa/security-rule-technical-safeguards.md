@@ -14,6 +14,7 @@ applicability_tags: [phi, patient-data, connected-device, cloud-connected, data-
 owner: security-engineering
 last_reviewed: 2026-11-24
 review_due: 2027-05-24
+automated_checks: [no-phi-in-logs, audit-call-present]
 summary: >
   Any system that stores, processes, or transmits PHI must implement access control,
   audit controls, integrity controls, and transmission security per 45 CFR 164.312 —
@@ -61,3 +62,20 @@ would make them mandatory regardless.
 
 - Where audit logging is implemented for the new/changed PHI access path.
 - Encryption mechanism used in transit and at rest for the data touched.
+
+## Automated checks
+
+Two of this guardrail's MUST/MUST NOT clauses are mechanically checkable and
+are re-verified against the actual diff, independent of agent judgment, at
+`checks/GR-HIPAA-SEC-001/` (run via `tooling/compliance-checks/run-checks.js`):
+
+- `no-phi-in-logs` — flags a general log call (`console.*`/`logger.*`) that
+  passes a PHI-tagged field directly.
+- `audit-call-present` — flags a patient-data route (inline or delegated one
+  hop to an imported handler) with no audit-writer reference.
+
+Both are heuristic (regex-based, not a full data-flow analysis) — see each
+script's header comment for its specific blind spots. The remaining clauses
+(unique auth, encryption in transit/at rest, emergency access) stay agent-
+judgment only; a deterministic check for those would need more than a source
+scan (e.g. a live TLS probe, an IAM config read) and isn't attempted here.

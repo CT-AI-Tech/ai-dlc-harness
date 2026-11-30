@@ -14,6 +14,7 @@ applicability_tags: [code-generation, code-review, comments, agent-behavior]
 owner: engineering-leadership
 last_reviewed: 2026-11-23
 review_due: 2027-11-23
+automated_checks: [workaround-comment-scan]
 summary: >
   A comment explaining why a shortcut was "necessary" is a known failure mode in
   AI-generated code — it rationalizes not doing the right thing instead of fixing the
@@ -50,3 +51,13 @@ that it would be revisited.
 
 - Where a workaround-justifying comment was found or would have been written, and
   what root-cause fix or human flag replaced it instead.
+
+## Automated checks
+
+`checks/GR-ENG-COMMENT-001/workaround-comment-scan.js` (run via
+`tooling/compliance-checks/run-checks.js`) scans comment text for phrasing that
+rationalizes a shortcut rather than documenting a real constraint (e.g. "hack
+because", "necessary evil", "workaround for", "not ideal, but"). This is advisory
+and a prompt for human review, not a verdict that the surrounding code is wrong —
+it cannot tell a genuinely-documented tradeoff from a rationalized one, only flag
+the phrasing this guardrail is about.

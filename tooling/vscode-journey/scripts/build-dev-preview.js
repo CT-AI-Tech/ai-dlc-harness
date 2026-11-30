@@ -1,11 +1,13 @@
 // Renders the webview standalone (no VS Code) against a fixture project, for
 // visual QA in a plain browser. Run after `npm run compile`:
-//   node scripts/build-dev-preview.js [path-to-project] [viewMode]
-// viewMode omitted -> writes all three (index-architect.html, index-dev.html,
-// index-qa.html) plus index.html as an alias for architect. Defaults to
-// test-fixtures/sample-project. Open any of them via a static server (e.g.
-// `python -m http.server`, or the Claude Code built-in browser's
-// preview_start) — file:// also works since nothing calls a real vscode API.
+//   node scripts/build-dev-preview.js [path-to-project]
+// Writes ONE index.html embedding the same combined payload
+// ({architect, dev, qa, skills}) the real extension host sends — tab/persona
+// switching all happens client-side now, so there's only ever one page to
+// generate, not one per view mode. Defaults to test-fixtures/sample-project.
+// Open it via a static server (e.g. `python -m http.server`, or the Claude
+// Code built-in browser's preview_start) — file:// also works since nothing
+// calls a real vscode API.
 const path = require("path");
 const fs = require("fs");
 const { buildJourneyModel } = require("../out/dataSources");
@@ -15,8 +17,6 @@ const projectRoot = path.resolve(
   "..",
   process.argv[2] || "test-fixtures/sample-project"
 );
-const requestedMode = process.argv[3];
-const modes = requestedMode ? [requestedMode] : ["architect", "dev", "qa"];
 
 const outDir = path.join(__dirname, "..", "dev-preview");
 fs.mkdirSync(outDir, { recursive: true });
@@ -26,19 +26,20 @@ const template = fs.readFileSync(
   "utf8"
 );
 
-for (const mode of modes) {
-  const model = buildJourneyModel(projectRoot, null, mode);
-  const html = template
-    .replace("__STYLE_URI__", "styles.css")
-    .replace("__SCRIPT_URI__", "app.js")
-    .replace("__MODEL_JSON__", JSON.stringify(model).replace(/</g, "\\u003c"));
-  const fileName = `index-${mode}.html`;
-  fs.writeFileSync(path.join(outDir, fileName), html);
-  if (mode === "architect") {
-    fs.writeFileSync(path.join(outDir, "index.html"), html);
-  }
-  console.log(`${fileName} written. notes:`, model.notes);
-}
+const payload = {
+  architect: buildJourneyModel(projectRoot, null, "architect"),
+  dev: buildJourneyModel(projectRoot, null, "dev"),
+  qa: buildJourneyModel(projectRoot, null, "qa"),
+  skills: buildJourneyModel(projectRoot, null, "skills"),
+};
+
+const html = template
+  .replace("__STYLE_URI__", "styles.css")
+  .replace("__SCRIPT_URI__", "app.js")
+  .replace("__MODEL_JSON__", JSON.stringify(payload).replace(/</g, "\\u003c"));
+
+fs.writeFileSync(path.join(outDir, "index.html"), html);
+console.log("index.html written. notes (architect):", payload.architect.notes);
 
 fs.copyFileSync(
   path.join(__dirname, "..", "webview", "app.js"),

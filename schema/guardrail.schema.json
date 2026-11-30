@@ -70,6 +70,11 @@
       "type": "string",
       "enum": ["regulatory", "engineering"],
       "description": "Optional. Distinguishes regulatory/compliance guardrails (the pilot's original content — the default when this field is absent, for backward compatibility) from engineering/coding-standard guardrails (cross-cutting/engineering-standards/) — architecture, testing, code hygiene. Visual tooling (e.g. the Dev persona view) uses this to show engineering standards as their own section, separate from compliance findings, since that's the material a dev/lead reviews day to day."
+    },
+    "automated_checks": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional. Ids of deterministic check scripts for this guardrail, discovered by convention at checks/<this guardrail's id>/<id>.js (see tooling/compliance-checks/run-checks.js) — not a path, just the script's basename without .js. Purely declarative/documentation here: this field tells an agent or a visual tooling surface 'this guardrail has N mechanically-verifiable facets' before any check has run; the runner itself discovers scripts by directory listing, not by reading this field. Absent or empty means every facet of this guardrail is agent-judgment only, same as every guardrail before this field existed."
     }
   }
 }

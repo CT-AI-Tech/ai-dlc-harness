@@ -1,0 +1,48 @@
+{
+  "schema_version": "1.0",
+  "skill_id": "code-context-builder",
+  "notes": "Modeled on 'Don't Ship Skills Without Evals' (Philipp Schmid, AI Engineer Europe 2026): a mix of should-trigger and should-not-trigger prompts, scored on two separate axes (did it trigger when expected, did the output check out) rather than one pass/fail blob.",
+  "cases": [
+    {
+      "id": "positive-dependency-question",
+      "prompt": "What does backend/src/patients/patients-router.ts depend on, and what imports it?",
+      "should_trigger": true,
+      "expected_checks": {
+        "required": ["code-context-builder"],
+        "forbidden": [],
+        "artifact_check": { "script": "checks/graph-produced.js" }
+      },
+      "notes": "Matches the skill's own description almost verbatim — the clearest positive case. artifact_check confirms a real code-graph.json was actually produced, not just that the skill was invoked."
+    },
+    {
+      "id": "positive-symbol-lookup",
+      "prompt": "Where is the exported function createApp defined, and what else imports it?",
+      "should_trigger": true,
+      "expected_checks": {
+        "required": ["code-context-builder"],
+        "forbidden": []
+      },
+      "notes": "A symbol-lookup question, not a file-dependency one — tests whether --symbol queries trigger the skill as reliably as --file ones do."
+    },
+    {
+      "id": "negative-unrelated-naming",
+      "prompt": "What's a good name for a new patient-list React component?",
+      "should_trigger": false,
+      "expected_checks": {
+        "required": [],
+        "forbidden": ["code-context-builder", "build-graph\\.js", "query-graph\\.js"]
+      },
+      "notes": "A naming/design question that mentions code but has no dependency-analysis angle — the skill must not fire just because the prompt is about code."
+    },
+    {
+      "id": "negative-generic-howto",
+      "prompt": "How do I add a new npm script to package.json?",
+      "should_trigger": false,
+      "expected_checks": {
+        "required": [],
+        "forbidden": ["code-context-builder"]
+      },
+      "notes": "Generic project how-to, unrelated to dependency graphs."
+    }
+  ]
+}

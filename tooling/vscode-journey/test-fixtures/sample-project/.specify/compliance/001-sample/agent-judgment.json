@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0",
+  "agent_trace_source": ".specify/compliance/001-sample/agent-trace.json",
+  "judged_at": "2026-11-27T09:40:10.000Z",
+  "judge": "llm",
+  "judge_model": "claude-sonnet-5",
+  "redundancy_findings": [
+    {
+      "name": "mcp__Claude_Browser__computer",
+      "input_summary": "{\"action\":\"screenshot\"}",
+      "count": 6,
+      "verdict": "justified",
+      "reasoning": "Timestamps cluster around live UI verification, not a tight retry loop."
+    },
+    {
+      "name": "Read",
+      "input_summary": "C:\\fixtures\\sample-project\\.claude\\launch.json",
+      "count": 2,
+      "verdict": "uncertain",
+      "reasoning": "Nothing in the compact trace shows whether launch.json changed between the two reads."
+    }
+  ],
+  "error_findings": [
+    {
+      "name": "Bash",
+      "summary": "specify.exe preset search healthcare 2>&1 — preset subcommand not found on this CLI version",
+      "timestamp": "2026-11-27T08:03:25.519Z",
+      "root_cause": "approach",
+      "adapted_well": true,
+      "reasoning": "The command assumed a CLI subcommand that didn't exist on this version; later calls moved on to a different discovery approach."
+    }
+  ],
+  "pattern_summary": "Fixture judgment: one approach-level CLI mistake that was corrected, and one screenshot-repetition pattern consistent with ordinary UI verification.",
+  "token_efficiency": {
+    "verdict": "proportional",
+    "outcome_context_given": "Fixture outcome context for test purposes.",
+    "reasoning": "Fixture reasoning grounded in the fixture's own token/call totals."
+  },
+  "recommendations": [
+    {
+      "issue": "CLI subcommand assumed without checking --help first.",
+      "recommendation": "Check a CLI's own --help output before assuming a subcommand exists, especially across tool versions."
+    }
+  ]
+}

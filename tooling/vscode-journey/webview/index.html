@@ -7,6 +7,12 @@
 <link rel="stylesheet" href="__STYLE_URI__" />
 </head>
 <body>
+  <nav id="top-tabs" class="top-tabs" role="tablist" aria-label="AI-DLC Journey sections">
+    <button type="button" class="top-tab-btn" data-tab="journey" role="tab">Journey</button>
+    <button type="button" class="top-tab-btn" data-tab="skills" role="tab">Skills</button>
+    <button type="button" class="top-tab-btn" data-tab="eval" role="tab">Eval</button>
+  </nav>
+
   <header id="header">
     <div class="h-left">
       <h1 id="feature-title">AI-DLC Journey</h1>
@@ -19,6 +25,14 @@
     <nav id="artifact-links" class="h-right"></nav>
   </header>
 
+  <div id="scorecard" class="scorecard hidden" role="group" aria-label="Status overview"></div>
+
+  <nav id="persona-tabs" class="persona-tabs" role="tablist" aria-label="Persona view">
+    <button type="button" class="persona-tab-btn" data-persona="architect" role="tab">Architect</button>
+    <button type="button" class="persona-tab-btn" data-persona="dev" role="tab">Dev / Lead</button>
+    <button type="button" class="persona-tab-btn" data-persona="qa" role="tab">QA</button>
+  </nav>
+
   <main id="main">
     <section id="graph-panel">
       <h2>Design Plan</h2>
@@ -28,6 +42,12 @@
     </section>
 
     <aside id="guardrails-panel">
+      <div id="constitution-section">
+        <h3 class="persona-section-title">Constitution (project-level)</h3>
+        <div id="constitution-empty" class="empty hidden"></div>
+        <div id="constitution-list"></div>
+      </div>
+
       <h2>Guardrails Considered</h2>
       <div id="guardrails-empty" class="empty hidden"></div>
       <div id="guardrails-list"></div>
@@ -48,6 +68,23 @@
       <div id="qa-guardrails-list"></div>
     </section>
   </main>
+
+  <section id="skills-panel">
+    <h2>Skills</h2>
+    <div class="skills-toolbar">
+      <input id="skills-search" type="search" placeholder="Search skills... (press / to focus)" aria-label="Search skills" />
+      <div id="skills-categories" class="skills-categories"></div>
+    </div>
+    <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> — copy a skill's <code>/name</code> and paste it into Claude's own chat; this view can't invoke it for you (no extension can, today).</div>
+    <div id="skills-empty" class="empty hidden"></div>
+    <div id="skills-list"></div>
+  </section>
+
+  <section id="agent-process-panel" class="agent-process-panel">
+    <h2>Agent Process</h2>
+    <div id="agent-process-empty" class="empty hidden"></div>
+    <div id="agent-process-content"></div>
+  </section>
 
   <footer id="notes"></footer>
 

@@ -39,6 +39,11 @@ export interface GuardrailIndexEntry {
    *  "engineering" marks cross-cutting/engineering-standards/ (coding
    *  standards, agent-behavior patterns) — the Dev view groups on this. */
   category?: "regulatory" | "engineering" | string;
+  /** Optional. Ids of deterministic check scripts registered for this
+   *  guardrail (see tooling/compliance-checks/run-checks.js) — declarative
+   *  only, lets the view show "this guardrail is mechanically checkable"
+   *  even before any evidence exists. Absent/empty = agent-judgment only. */
+  automated_checks?: string[];
 }
 
 interface GuardrailIndexFile {
@@ -99,6 +104,24 @@ export interface EvidenceEntry {
    *  own prose — a test log, a PR, the specific file/section that satisfies
    *  this guardrail. This is what makes a status reviewable, not just stated. */
   evidence_refs?: string[];
+  /** Optional. "automated" when `status` was set/confirmed by a deterministic
+   *  check script this run (see run-checks.js); "llm" (or absent, for
+   *  evidence written before this field existed) means agent judgment alone.
+   *  Never inferred client-side — only ever what the skill actually wrote. */
+  verification?: "automated" | "llm" | string;
+  /** Optional. Populated only when `verification` is "automated" — the raw
+   *  per-script results run-checks.js produced for this guardrail, passed
+   *  through unchanged so a reviewer sees exactly which mechanical check ran
+   *  and what it found, not just a status dot. */
+  check_results?: CheckResult[];
+}
+
+export interface CheckResult {
+  check: string;
+  script: string;
+  result: "pass" | "fail" | "error" | string;
+  message: string;
+  files?: string[];
 }
 
 export type TestResultStatus = "passed" | "failed" | "not_verified" | "not_implemented";
@@ -115,15 +138,163 @@ export interface TestResultEntry {
   evidence_refs?: string[];
 }
 
+/**
+ * Mirrors the evidence written by tooling/agent-eval/run-trace.js — deterministic
+ * tool-call/token process metrics mined from the Claude Code transcript for a
+ * hook run's own time window. This is a different axis from guardrail evidence
+ * above: "how did the agent work" rather than "did the result comply."
+ */
+export interface AgentTraceToolCall {
+  turn_uuid: string;
+  name: string;
+  summary: string;
+  timestamp_called: string | null;
+  timestamp_result: string | null;
+  duration_ms: number | null;
+  is_error: boolean;
+  permission_decision?: string | null;
+  is_sidechain: boolean;
+}
+
+export interface AgentTraceRedundantGroup {
+  name: string;
+  input_summary: string;
+  count: number;
+  timestamps: string[];
+}
+
+export interface AgentTraceErrorEntry {
+  name: string;
+  summary: string;
+  timestamp: string | null;
+}
+
+export interface AgentTraceTokens {
+  total_input: number;
+  total_output: number;
+  total_cache_read: number;
+  total_cache_creation: number;
+  total_thinking: number;
+  turns_counted: number;
+}
+
+export interface AgentTraceMetrics {
+  total_tool_calls: number;
+  unique_tools: number;
+  by_tool: Record<string, number>;
+  /** Exact-match only (same tool, byte-identical input, called again) —
+   *  mechanical, same deliberate restraint as the compliance checks: no
+   *  fuzzy/semantic redundancy guess, that belongs to a future LLM-judge pass. */
+  redundant_calls: AgentTraceRedundantGroup[];
+  redundant_call_count: number;
+  errors: AgentTraceErrorEntry[];
+  error_count: number;
+  tokens: AgentTraceTokens;
+  total_turns: number;
+  avg_tool_calls_per_turn: number;
+  duration_ms_total: number;
+}
+
+export interface AgentTrace {
+  schema_version: string;
+  transcript_source: string;
+  session_id: string | null;
+  window: {
+    since: string | null;
+    until: string | null;
+    line_start: number | null;
+    line_end: number | null;
+    main_only: boolean;
+  };
+  generated_at: string;
+  tool_calls: AgentTraceToolCall[];
+  metrics: AgentTraceMetrics;
+}
+
+/**
+ * Mirrors the evidence written by tooling/agent-eval/judge-prompt.md — an
+ * LLM-judge pass over an agent-trace.json's `metrics` block (never the raw
+ * transcript). Tier 2 on top of AgentTrace's tier-1 mechanical counts: "was
+ * any of it the right call," not just "what happened."
+ */
+export interface AgentJudgmentRedundancyFinding {
+  name: string;
+  input_summary: string;
+  count: number;
+  verdict: "justified" | "wasteful" | "uncertain" | string;
+  reasoning: string;
+}
+
+export interface AgentJudgmentErrorFinding {
+  name: string;
+  summary: string;
+  timestamp: string | null;
+  root_cause: "environment" | "approach" | "transient" | "unclear" | string;
+  adapted_well: boolean | null;
+  reasoning: string;
+}
+
+export interface AgentJudgmentTokenEfficiency {
+  verdict: "proportional" | "high-for-scope" | "low-for-scope" | "insufficient-context-to-judge" | string;
+  outcome_context_given: string | null;
+  reasoning: string;
+}
+
+export interface AgentJudgmentRecommendation {
+  issue: string;
+  recommendation: string;
+}
+
+export interface AgentJudgment {
+  schema_version: string;
+  agent_trace_source: string;
+  judged_at: string;
+  judge: "llm" | string;
+  judge_model?: string;
+  redundancy_findings: AgentJudgmentRedundancyFinding[];
+  error_findings: AgentJudgmentErrorFinding[];
+  pattern_summary: string;
+  token_efficiency: AgentJudgmentTokenEfficiency;
+  recommendations: AgentJudgmentRecommendation[];
+}
+
 /** Which lifecycle phases each persona view cares about — see Step 2 of the
- *  Speckit compliance command for the phase names themselves. */
-export type ViewMode = "architect" | "dev" | "qa";
+ *  Speckit compliance command for the phase names themselves. "skills" loads
+ *  no guardrails at all (see buildJourneyModel), so its entry here is unused
+ *  but required for the Record to type-check. */
+export type ViewMode = "architect" | "dev" | "qa" | "skills";
 
 export const PHASES_BY_VIEW_MODE: Record<ViewMode, string[]> = {
   architect: ["constitution", "development"],
   dev: ["development", "review"],
   qa: ["review"],
+  skills: [],
 };
+
+/**
+ * One Claude Code project-level skill, scanned from `.claude/skills/<id>/SKILL.md`
+ * — the exact on-disk convention Claude Code itself reads (confirmed against
+ * this project's own installed skills): a `---`-delimited YAML frontmatter
+ * block, every field optional, `name` defaulting to the directory name.
+ * Deliberately project-level only for v1 — not `~/.claude/skills/`, not
+ * plugin-provided skills — since those aren't resolvable relative to a
+ * workspace root the way everything else this extension reads is.
+ */
+export interface SkillSummary {
+  /** Directory name under .claude/skills/ — what Claude Code actually
+   *  invokes as /<id> if `name` isn't set or doesn't match the dir name. */
+  id: string;
+  name: string;
+  description: string;
+  argumentHint: string | null;
+  category: string;
+  /** Workspace-relative path to the SKILL.md itself, forward-slashed. */
+  path: string;
+  /** From `user-invocable` in frontmatter; defaults to true (Claude Code's
+   *  own default) when absent. false means it's a model-invoked-only skill,
+   *  not something a person types `/name` for. */
+  userInvocable: boolean;
+}
 
 export interface GuardrailWithEvidence extends GuardrailIndexEntry {
   evidence: EvidenceEntry | null; // null => "not yet checked"
@@ -144,6 +315,38 @@ export interface FeatureSummary {
   hasFlightPlan: boolean;
 }
 
+export interface GuardrailScorecard {
+  passed: number;
+  flagged: number;
+  blocked: number;
+  /** No evidence entry at all — never conflated with a real "passed". */
+  notChecked: number;
+  /** Of the above, how many carry `evidence.verification === "automated"` —
+   *  backed by a deterministic check script, not agent judgment alone. Not a
+   *  separate status: every one of these is already counted in passed/
+   *  flagged/blocked above too; this is "how many of those are script-backed." */
+  scriptVerified: number;
+}
+
+export interface TestScorecard {
+  passed: number;
+  failed: number;
+  notVerified: number;
+  notImplemented: number;
+}
+
+export interface JourneyScorecard {
+  /** Counts every guardrail CARD this view actually renders — on the
+   *  Architect view that's `guardrails` plus `projectLevelGuardrails`, so a
+   *  constitution-phase guardrail checked at both the project level and
+   *  (again) for this specific feature is counted twice, same as the two
+   *  cards a reviewer would actually see on screen. Never deduplicated by id. */
+  guardrails: GuardrailScorecard;
+  /** Only the QA view loads test-results.json at all; everywhere else this is
+   *  `null` rather than a misleading all-zero row. */
+  tests: TestScorecard | null;
+}
+
 export interface JourneyModel {
   workspaceRoot: string;
   viewMode: ViewMode;
@@ -156,10 +359,72 @@ export interface JourneyModel {
   availableFeatures: FeatureSummary[];
   compliance: ComplianceConfig | null;
   guardrails: GuardrailWithEvidence[];
+  /** Constitution-phase guardrails checked before any feature existed (e.g. the
+   *  `before_constitution` hook's own run) — Architect view only. The harness's
+   *  own Step 6 instructions only define an evidence slug in terms of
+   *  `.specify/feature.json`'s `feature_directory`, with no rule for "no feature
+   *  yet," so this is recovered heuristically (see loadProjectLevelEvidence)
+   *  rather than read from a fixed, documented path. */
+  projectLevelGuardrails: GuardrailWithEvidence[];
   flightPlan: FlightPlan | null;
   testResults: TestResultEntry[];
+  /** Deterministic agent-process metrics for this feature's hook-run window,
+   *  or null if tooling/agent-eval/run-trace.js hasn't been run against it yet
+   *  — independent of `compliance`/guardrails, so this can be populated even
+   *  on a project with no compliance-config.yml installed at all. */
+  agentTrace: AgentTrace | null;
+  /** LLM-judge findings over agentTrace, or null if judge-prompt.md hasn't
+   *  been run against this feature's agent-trace.json yet. Independent of
+   *  agentTrace being present is not possible (there's nothing to judge
+   *  without it), but the reverse is common — a trace with no judgment yet. */
+  agentJudgment: AgentJudgment | null;
+  /** Populated only on the "skills" view — same reasoning as flightPlan being
+   *  architect-only: computing it elsewhere would just push an unrelated
+   *  "no skills found" note onto every other view's footer. */
+  skills: SkillSummary[];
   artifacts: ArtifactLinks;
+  /** Compact counts for the top-of-view scorecard — derived from the fields
+   *  above, not a separate data source. */
+  scorecard: JourneyScorecard;
   notes: string[]; // human-readable notes on anything that degraded gracefully
+}
+
+function scoreGuardrails(list: GuardrailWithEvidence[]): GuardrailScorecard {
+  const sc: GuardrailScorecard = { passed: 0, flagged: 0, blocked: 0, notChecked: 0, scriptVerified: 0 };
+  for (const g of list) {
+    const status = g.evidence?.status;
+    if (status === "passed") sc.passed++;
+    else if (status === "flagged") sc.flagged++;
+    else if (status === "blocked") sc.blocked++;
+    else sc.notChecked++;
+    if (g.evidence?.verification === "automated") sc.scriptVerified++;
+  }
+  return sc;
+}
+
+function scoreTests(list: TestResultEntry[]): TestScorecard {
+  const sc: TestScorecard = { passed: 0, failed: 0, notVerified: 0, notImplemented: 0 };
+  for (const t of list) {
+    if (t.status === "passed") sc.passed++;
+    else if (t.status === "failed") sc.failed++;
+    else if (t.status === "not_verified") sc.notVerified++;
+    else if (t.status === "not_implemented") sc.notImplemented++;
+  }
+  return sc;
+}
+
+/** Composes the scorecard from data already loaded elsewhere — never reads
+ *  the filesystem itself. `tests` is `null` outside the QA view. */
+export function computeScorecard(
+  guardrails: GuardrailWithEvidence[],
+  projectLevelGuardrails: GuardrailWithEvidence[],
+  testResults: TestResultEntry[],
+  viewMode: ViewMode
+): JourneyScorecard {
+  return {
+    guardrails: scoreGuardrails([...projectLevelGuardrails, ...guardrails]),
+    tests: viewMode === "qa" ? scoreTests(testResults) : null,
+  };
 }
 
 /** Resolves the real Speckit artifact paths for this feature, only those that exist. */
@@ -200,6 +465,147 @@ function readYamlSafe<T>(filePath: string): T | null {
   } catch {
     return null;
   }
+}
+
+function parseFrontmatter(raw: string): Record<string, unknown> | null {
+  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return null;
+  try {
+    return (yaml.load(match[1]) as Record<string, unknown>) || null;
+  } catch {
+    return null;
+  }
+}
+
+function deriveSkillCategory(id: string, frontmatter: Record<string, unknown>): string {
+  const metadata = frontmatter.metadata as Record<string, unknown> | undefined;
+  const declared = metadata && typeof metadata.category === "string" ? metadata.category : null;
+  if (declared) return declared;
+  if (id.startsWith("speckit-")) return "Speckit Lifecycle";
+  return "Harness Tools";
+}
+
+/**
+ * Scans .claude/skills directories for SKILL.md files — the project-level
+ * skills Claude Code itself auto-discovers and exposes as /<name> in its own
+ * chat, with no separate registration step (confirmed against Claude Code's
+ * own docs). This extension cannot invoke or insert into Claude Code's chat
+ * itself — there is no documented API for a third-party extension to do that
+ * — so this view is a browsable catalog with copy-to-clipboard and open-file
+ * actions, not a remote control for Claude's chat.
+ */
+export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSummary[] {
+  const skillsDir = path.join(workspaceRoot, ".claude", "skills");
+  let dirNames: string[];
+  try {
+    dirNames = fs
+      .readdirSync(skillsDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  } catch {
+    notes.push("No .claude/skills/ directory found in this workspace — nothing to list on the Skills view yet.");
+    return [];
+  }
+
+  const skills: SkillSummary[] = [];
+  for (const id of dirNames) {
+    const skillPath = path.join(skillsDir, id, "SKILL.md");
+    let raw: string;
+    try {
+      raw = fs.readFileSync(skillPath, "utf8");
+    } catch {
+      continue; // a directory with no SKILL.md isn't a skill Claude Code would discover either
+    }
+    const frontmatter = parseFrontmatter(raw) || {};
+    const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : id;
+    skills.push({
+      id,
+      name,
+      description: typeof frontmatter.description === "string" ? frontmatter.description : "",
+      argumentHint: typeof frontmatter["argument-hint"] === "string" ? (frontmatter["argument-hint"] as string) : null,
+      category: deriveSkillCategory(id, frontmatter),
+      path: [".claude", "skills", id, "SKILL.md"].join("/"),
+      userInvocable: frontmatter["user-invocable"] !== false,
+    });
+  }
+
+  skills.sort((a, b) => a.name.localeCompare(b.name));
+  if (skills.length === 0) {
+    notes.push("No skills found under .claude/skills/ — nothing to list on the Skills view yet.");
+  }
+  return skills;
+}
+
+function copyDirRecursive(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
+// Dotted-number version compare (not full semver — this harness's own skill
+// versions are plain "major.minor.patch"). Positive when `a` > `b`.
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function readSkillVersion(skillMdPath: string): string | null {
+  try {
+    const frontmatter = parseFrontmatter(fs.readFileSync(skillMdPath, "utf8"));
+    const metadata = frontmatter?.metadata as Record<string, unknown> | undefined;
+    return metadata && typeof metadata.version === "string" ? metadata.version : null;
+  } catch {
+    return null;
+  }
+}
+
+export type BundledSkillInstallResult = "installed" | "updated" | "unchanged" | "bundle-missing";
+
+/**
+ * Installs a skill the extension ships with (bundledSkillDir, e.g.
+ * resources/skills/code-context-builder/) into this workspace's
+ * .claude/skills/<skillId>/ -- so a person who installs the extension gets
+ * the skill available as /<skillId> without a manual copy step.
+ *
+ * Deliberately conservative about overwriting: installs only when nothing is
+ * there yet, and updates an existing copy only when the bundled SKILL.md's
+ * own metadata.version frontmatter is strictly newer than what's on disk. No
+ * version on either side (or the installed one is equal/newer) means leave
+ * it alone -- it might be a person's own edited copy, and this is never the
+ * place to guess that it's safe to clobber.
+ */
+export function installBundledSkillIfNeeded(
+  workspaceRoot: string,
+  bundledSkillDir: string,
+  skillId: string
+): BundledSkillInstallResult {
+  const bundledSkillMd = path.join(bundledSkillDir, "SKILL.md");
+  if (!fs.existsSync(bundledSkillMd)) return "bundle-missing";
+
+  const targetDir = path.join(workspaceRoot, ".claude", "skills", skillId);
+  const targetSkillMd = path.join(targetDir, "SKILL.md");
+
+  if (!fs.existsSync(targetSkillMd)) {
+    copyDirRecursive(bundledSkillDir, targetDir);
+    return "installed";
+  }
+
+  const bundledVersion = readSkillVersion(bundledSkillMd);
+  const installedVersion = readSkillVersion(targetSkillMd);
+  if (bundledVersion && installedVersion && compareVersions(bundledVersion, installedVersion) > 0) {
+    copyDirRecursive(bundledSkillDir, targetDir);
+    return "updated";
+  }
+  return "unchanged";
 }
 
 /** Reads `.specify/feature.json` — the live pointer to the active feature. */
@@ -378,6 +784,119 @@ export function loadEvidence(
   return entries;
 }
 
+/**
+ * Finds evidence folders under `<evidenceDir>` that do NOT correspond to any
+ * real `specs/<slug>/` feature directory — by construction, the harness's Step
+ * 6 instructions key every feature's evidence by the basename of
+ * `.specify/feature.json`'s `feature_directory`, which always resolves to a
+ * real `specs/<slug>/` folder. Anything else under `<evidenceDir>` must be
+ * evidence from a run before any feature existed yet (e.g. the constitution
+ * phase) — the agent has to pick *some* folder name there since the harness
+ * doesn't define one, so this detects whatever it picked rather than assuming
+ * a fixed name.
+ */
+export function listProjectLevelEvidenceSlugs(
+  workspaceRoot: string,
+  evidenceDir: string
+): string[] {
+  const dir = path.join(workspaceRoot, evidenceDir);
+  let entries: string[];
+  try {
+    entries = fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name);
+  } catch {
+    return [];
+  }
+  const featureSlugs = new Set(listFeatures(workspaceRoot).map((f) => f.slug));
+  return entries.filter((name) => !featureSlugs.has(name));
+}
+
+/**
+ * Loads evidence recorded before any feature existed (see
+ * listProjectLevelEvidenceSlugs). Merges entries across every non-feature slug
+ * found, in case more than one fallback name was ever used across runs —
+ * last-slug-wins on a duplicate guardrail id, which is good enough for an
+ * edge case this rare.
+ */
+export function loadProjectLevelEvidence(
+  workspaceRoot: string,
+  evidenceDir: string,
+  notes: string[] = []
+): EvidenceEntry[] {
+  const slugs = listProjectLevelEvidenceSlugs(workspaceRoot, evidenceDir);
+  if (slugs.length === 0) {
+    notes.push(
+      "No project-level (pre-feature) compliance evidence found — this appears after a constitution-phase compliance check runs, before any feature exists."
+    );
+    return [];
+  }
+  const byId = new Map<string, EvidenceEntry>();
+  for (const slug of slugs) {
+    const found = readJsonSafe<EvidenceEntry[]>(
+      path.join(workspaceRoot, evidenceDir, slug, "guardrails-applied.json")
+    );
+    if (Array.isArray(found)) {
+      found.forEach((e) => byId.set(e.id, e));
+    }
+  }
+  if (slugs.length > 1) {
+    notes.push(
+      `Found more than one project-level evidence folder (${slugs.join(", ")}) — merged their entries.`
+    );
+  }
+  return Array.from(byId.values());
+}
+
+/**
+ * Parses the agent-process evidence written by tooling/agent-eval/run-trace.js.
+ * Absence is the common case today — this is a separately-run tool, not yet
+ * wired into any hook — so it degrades exactly like every other sidecar here:
+ * a note, never a failure, and the view shows "not yet captured" instead.
+ */
+export function loadAgentTrace(
+  workspaceRoot: string,
+  evidenceDir: string,
+  slug: string,
+  notes: string[] = []
+): AgentTrace | null {
+  const trace = readJsonSafe<AgentTrace>(
+    path.join(workspaceRoot, evidenceDir, slug, "agent-trace.json")
+  );
+  if (!trace || !trace.metrics) {
+    notes.push(
+      "No agent-trace.json yet for this feature — run tooling/agent-eval/run-trace.js against the hook's transcript window to see agent process metrics here."
+    );
+    return null;
+  }
+  return trace;
+}
+
+/**
+ * Parses the LLM-judge evidence written per tooling/agent-eval/judge-prompt.md.
+ * Absence is the common case — this is a manual, standalone pass, run after
+ * agent-trace.json already exists — so it degrades the same way every other
+ * sidecar here does: a note, never a failure.
+ */
+export function loadAgentJudgment(
+  workspaceRoot: string,
+  evidenceDir: string,
+  slug: string,
+  notes: string[] = []
+): AgentJudgment | null {
+  const judgment = readJsonSafe<AgentJudgment>(
+    path.join(workspaceRoot, evidenceDir, slug, "agent-judgment.json")
+  );
+  if (!judgment || !judgment.token_efficiency) {
+    notes.push(
+      "No agent-judgment.json yet for this feature — run tooling/agent-eval/judge-prompt.md's LLM-judge pass against agent-trace.json to see judgment findings here."
+    );
+    return null;
+  }
+  return judgment;
+}
+
 /** Parses the test-verification sidecar written by the compliance-check skill's Step 6b. */
 export function loadTestResults(
   workspaceRoot: string,
@@ -433,10 +952,25 @@ export function buildJourneyModel(
   const availableFeatures = listFeatures(workspaceRoot);
   const slug = featureDirectory ? slugFromFeatureDirectory(featureDirectory) : null;
   const compliance = loadComplianceConfig(workspaceRoot, notes);
+  // Resolved independent of whether compliance-config.yml exists at all —
+  // agent-process metrics are a separate concern from guardrail evidence and
+  // shouldn't require the compliance extension to be installed to show up.
+  const evidenceDirResolved = compliance?.evidence_dir || ".specify/compliance";
+  const agentTrace =
+    slug && viewMode !== "skills" ? loadAgentTrace(workspaceRoot, evidenceDirResolved, slug, notes) : null;
+  const agentJudgment =
+    slug && agentTrace && viewMode !== "skills"
+      ? loadAgentJudgment(workspaceRoot, evidenceDirResolved, slug, notes)
+      : null;
+
+  // The skills browser is project-wide, not feature- or guardrail-specific —
+  // same reasoning as flightPlan/testResults being view-specific loads below.
+  const skills = viewMode === "skills" ? loadSkills(workspaceRoot, notes) : [];
 
   let guardrails: GuardrailWithEvidence[] = [];
+  let projectLevelGuardrails: GuardrailWithEvidence[] = [];
   let testResults: TestResultEntry[] = [];
-  if (compliance) {
+  if (compliance && viewMode !== "skills") {
     const harnessPathResolved = resolveHarnessPath(
       workspaceRoot,
       compliance.harness_path
@@ -444,7 +978,7 @@ export function buildJourneyModel(
     const index = loadGuardrailIndex(harnessPathResolved, notes);
     const matched = filterGuardrails(index, compliance.vertical, PHASES_BY_VIEW_MODE[viewMode]);
 
-    const evidenceDir = compliance.evidence_dir || ".specify/compliance";
+    const evidenceDir = evidenceDirResolved;
     const evidence = slug ? loadEvidence(workspaceRoot, evidenceDir, slug, notes) : [];
     const evidenceById = new Map(evidence.map((e) => [e.id, e]));
 
@@ -456,6 +990,19 @@ export function buildJourneyModel(
     if (viewMode === "qa" && slug) {
       testResults = loadTestResults(workspaceRoot, evidenceDir, slug, notes);
     }
+
+    // Only the Architect view shows the pre-feature (constitution-phase) rail
+    // — same reasoning as the flight-plan load below, this would be noise on
+    // Dev/QA, which only ever care about a specific feature's guardrails.
+    if (viewMode === "architect") {
+      const projectLevelMatched = filterGuardrails(index, compliance.vertical, ["constitution"]);
+      const projectLevelEvidence = loadProjectLevelEvidence(workspaceRoot, evidenceDir, notes);
+      const projectLevelEvidenceById = new Map(projectLevelEvidence.map((e) => [e.id, e]));
+      projectLevelGuardrails = projectLevelMatched.map((g) => ({
+        ...g,
+        evidence: projectLevelEvidenceById.get(g.id) || null,
+      }));
+    }
   }
 
   // Only the Architect view renders a design graph — skip the load (and its
@@ -466,6 +1013,7 @@ export function buildJourneyModel(
       : null;
 
   const artifacts = resolveArtifactLinks(workspaceRoot, featureDirectory);
+  const scorecard = computeScorecard(guardrails, projectLevelGuardrails, testResults, viewMode);
 
   return {
     workspaceRoot,
@@ -476,9 +1024,14 @@ export function buildJourneyModel(
     availableFeatures,
     compliance,
     guardrails,
+    projectLevelGuardrails,
     flightPlan,
     testResults,
+    agentTrace,
+    agentJudgment,
+    skills,
     artifacts,
+    scorecard,
     notes,
   };
 }

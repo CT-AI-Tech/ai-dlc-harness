@@ -35,11 +35,21 @@
     "phase": "development",
     "binding_tier": "binding",
     "applicability_tags": ["software-as-medical-device", "connected-device"],
-    "finding": "Safety Class B applied to the payer-integration retry logic.",
+    "finding": "Automated check safety-class-tag-present: all 2 Safety-Class-tagged file(s) carry a matching test file.",
     "status": "passed",
     "timestamp": "2026-11-21T09:00:00Z",
     "related_tasks": ["T014"],
-    "related_files": ["src/integration/payer-retry.ts"]
+    "related_files": ["src/integration/payer-retry.ts"],
+    "verification": "automated",
+    "check_results": [
+      {
+        "check": "safety-class-tag-present",
+        "script": "checks/GR-MD-SDLC-001/safety-class-tag-present.js",
+        "result": "pass",
+        "message": "All 2 Safety-Class-tagged file(s) carry a matching test file.",
+        "files": ["src/integration/payer-retry.ts"]
+      }
+    ]
   },
   {
     "id": "GR-MD-TRACE-001",

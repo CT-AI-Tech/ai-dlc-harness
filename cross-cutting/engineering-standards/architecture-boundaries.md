@@ -14,6 +14,7 @@ applicability_tags: [architecture, code-generation, module-boundaries, static-an
 owner: engineering-leadership
 last_reviewed: 2026-11-23
 review_due: 2027-11-23
+automated_checks: [boundary-violation-scan]
 summary: >
   A layer/module boundary that exists only as a naming convention or a sentence in
   a doc gets crossed by agents the moment it's inconvenient — the boundary must be
@@ -54,3 +55,14 @@ feature "just work."
 
 - Which boundary was checked, whether enforcement tooling exists for it, and
   (if a violation was attempted) how it was resolved.
+
+## Automated checks
+
+`checks/GR-ENG-ARCHBOUNDARY-001/boundary-violation-scan.js` (run via
+`tooling/compliance-checks/run-checks.js`) scans relative import specifiers for
+edges crossing a declared boundary — defaulting to `frontend/` vs `backend/` when a
+project declares no boundaries of its own, or reading project-specific pairs from a
+root-level `.ai-dlc-boundaries.json`. Same heuristic, regex-based import extraction
+as `tooling/code-context-builder` — no type-checking, no path-alias resolution, and
+test files are excluded (they commonly embed code-shaped string fixtures that read
+as imports to a text scan but aren't real dependencies).

@@ -14,6 +14,7 @@ applicability_tags: [ehr-platform-feature, ehr-interoperability-app, certified-h
 owner: regulatory-affairs
 last_reviewed: 2026-11-24
 review_due: 2027-05-24
+automated_checks: [cert-scope-recorded]
 summary: >
   Before any feature spec is written, determine whether the product (or the specific
   feature) is or touches "certified health IT" under 45 CFR Part 170 — this gates
@@ -120,3 +121,12 @@ decision path, and label it explicitly as self-assessed:
 - Whether the record is **self-assessed** (no regulatory-affairs reviewer) or
   **reviewer-confirmed** — carry this label forward; it tells a later reviewer how
   much weight to put on the record.
+
+## Automated checks
+
+`checks/GR-EHR-CERT-001/cert-scope-recorded.js` (run via
+`tooling/compliance-checks/run-checks.js`) verifies `constitution.md` records a
+certification-scope determination with a stated determination, basis, and
+ownership/assurance field — it checks that the human call was recorded, never
+whether the determination itself is correct. That judgment stays exactly where
+Principle IV already puts it: a human, not an agent.

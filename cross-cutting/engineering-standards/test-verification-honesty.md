@@ -14,6 +14,7 @@ applicability_tags: [testing, verification, code-review, agent-behavior]
 owner: engineering-leadership
 last_reviewed: 2026-11-23
 review_due: 2027-11-23
+automated_checks: [evidence-execution-present]
 summary: >
   "I read the code and it looks correct" is not the same claim as "a test ran and
   confirmed it" — an agent must never report the former as if it were the latter,
@@ -49,3 +50,15 @@ which defeats the entire point of recording verification status.
 
 - For each verification claim: what was actually observed (a test run's output, a
   manual confirmation, or only a code read), and the honestly-corresponding status.
+
+## Automated checks
+
+`checks/GR-ENG-TESTHONESTY-001/evidence-execution-present.js` (run via
+`tooling/compliance-checks/run-checks.js`) verifies every local `evidence_refs`
+citation across `guardrails-applied.json`/`test-results.json` resolves to a real,
+non-trivial file — and, specifically for a `test-results.json` entry whose own
+status is `"passed"`, that at least one cited ref actually contains recognizable
+test-framework output (pass/fail wording, or a tool's own success markers), not
+just a missing path or an empty placeholder. It cannot tell a genuinely-captured
+log from a hand-written one that merely looks right — it only catches the specific,
+checkable failure of citing evidence that doesn't back anything.

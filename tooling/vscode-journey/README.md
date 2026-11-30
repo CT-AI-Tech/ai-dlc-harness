@@ -1,13 +1,23 @@
 # AI-DLC Journey (VS Code extension)
 
-Three visual, persona-based views on top of a Speckit project, all reading the
-same underlying state the `ai-dlc-compliance-check` skill already writes as a
-side effect of normal Speckit commands — no separate tool, no server, nothing
-to remember to run:
+One sidebar view with three real tabs — **Journey**, **Skills**, **Eval** — on
+top of a Speckit project, all reading the same underlying state the
+`ai-dlc-compliance-check` skill already writes as a side effect of normal
+Speckit commands — no separate tool, no server, nothing to remember to run.
+Tab-switching is entirely client-side (one `WebviewView`, one combined
+payload sent per refresh); the extension host doesn't know or care which tab
+is showing.
+
+The **Journey** tab itself has three persona sub-tabs:
 
 - **Architect** — the design plan (rendered in Flight Plan's graph shape — a
   sibling tool in this same harness, under `tooling/flight-plan/`) annotated
-  with which guardrails shaped it.
+  with which guardrails shaped it, plus a **"Constitution (project-level)"**
+  rail above the per-feature guardrails: the constitution-phase guardrails
+  checked before any feature existed (`before_constitution`), recovered even
+  though the harness's own Step 6 instructions don't define a fixed evidence
+  slug for "no feature yet" — see `loadProjectLevelEvidence` in
+  `src/dataSources.ts` for how.
 - **Dev / Lead** — the same guardrail evidence, split into **Engineering
   Standards** (coding/architecture practices — `cross-cutting/engineering-
   standards/`) and **Regulatory / Compliance** (everything else), each grouped
@@ -17,15 +27,95 @@ to remember to run:
   verification status (`passed`/`failed`/`not_verified`/`not_implemented`),
   plus the review-phase guardrails relevant to testing.
 
-All three appear as separate collapsible sections under the same **AI-DLC
-Journey** icon in the Activity Bar (the same pattern VS Code's own Explorer
-uses for Open Editors / Folders / Outline) — not tabs inside one panel.
+Every view also opens with a one-line **scorecard** — a compact row of colored
+counts (passed/flagged/blocked/not-yet-checked guardrails, plus
+passed/failed/not-verified/not-implemented tests on the QA view only) right
+under the header, deliberately small so it never competes with the content
+below for space. It's a derived view over the same data the panels already
+render (`computeScorecard` in `src/dataSources.ts`), not a new data source —
+on the Architect view specifically, a constitution-phase guardrail checked
+both at the project level and again for a specific feature is counted twice,
+matching the two real cards a reviewer actually sees on screen.
+
+All three persona sub-tabs live under the Journey tab, itself one of the
+three top-level tabs (alongside **Skills** and **Eval** — see below) under the
+single **AI-DLC Journey** icon in the Activity Bar. Real tabs, not VS Code's
+stacked collapsible-section accordion (which is what this looked like before
+— one `WebviewView` per section; see `git log` on this file for that version
+if you need it).
+
+Some guardrails additionally carry **deterministic checks** — scripts under the
+harness's `checks/<guardrail-id>/` that re-verify a specific MUST/MUST NOT
+clause against the actual codebase (e.g. "does a patient-data route reference
+the audit writer"), independent of the agent's own reading of it. The compliance
+check skill runs these at the `after_implement` hook via
+`tooling/compliance-checks/run-checks.js` and records the result on the
+guardrail's evidence entry (`verification: "automated"` + `check_results`).
+This view surfaces the distinction at a glance: a **⚙ checkable** badge means a
+guardrail has a registered check that hasn't run yet this pass; a solid **⚙
+script-verified** badge (and a matching "Script-verified" count in the
+scorecard) means its status was confirmed by that script, not agent judgment
+alone — and the card shows the specific check's own pass/fail chip, not just
+the aggregate status dot.
+
+The **Eval** tab is a different axis again from guardrail compliance:
+deterministic tool-call/token metrics mined from the Claude Code session
+transcript itself (`tooling/agent-eval/run-trace.js`), not agent judgment or
+codebase content. Its scorecard carries the "Agent Process" chip group (tool
+calls / redundant calls / errors / tokens) — shown only on this tab, not on
+Journey, so the two axes never blur together — and the tab body expands that
+into a by-tool breakdown plus the specific exact-duplicate calls and tool
+errors that occurred, each a collapsed one-line `<details>` summary (tool,
+what, verdict) that expands to its full reasoning on click — e.g. a repeated
+failed attempt to kill a stale process shows up here verbatim, not as a
+summary. This reads `.specify/compliance/<slug>/agent-trace.json`, written by
+running `run-trace.js` against the relevant portion of a session's transcript
+(scoped with `--since`/`--until` to one hook's time window); it is not yet
+wired into any Speckit hook automatically, so it currently has to be run by
+hand. Absent entirely is the common case today and degrades the same way every
+other sidecar here does — an explanatory empty state, never a crash — and
+loading it never depends on `compliance-config.yml` existing at all, since
+process metrics are a separate concern from guardrail substance.
+
+On top of that, an optional **LLM-judge** pass (`tooling/agent-eval/judge-
+prompt.md`, writing `agent-judgment.json` alongside `agent-trace.json`) adds
+tier-2 judgment: a `justified`/`wasteful`/`uncertain` verdict on each redundant
+call, a root-cause + "did it adapt" read on each error, a token-efficiency
+verdict, and grounded recommendations — shown inline on the matching
+tier-1 row (never by array position; matched by the same name/input/timestamp
+the judge was given) plus a summary block below. Same honesty discipline as
+the rest of this harness: an `insufficient-context-to-judge` or `uncertain`
+verdict is a first-class, expected answer here, not a sign the judge failed.
 
 `flight-plan.json` is written directly by the same agent, in the same run,
 that already produces `plan.md` — no call to Flight Plan's server. Flight
 Plan's own app (with its cost/time simulation) remains available separately
 for anyone who wants that, but nothing here depends on it being installed or
 running.
+
+The **Skills** tab (a top-level tab, not a Journey persona) is a browsable
+catalog of this project's `.claude/skills/*/SKILL.md` files (search box,
+category chips, one card per skill with its description and
+`argument-hint`). This is **not** a remote control for Claude Code's own
+chat: there is no documented API for a third-party VS Code extension to
+insert text into, or invoke a skill inside, Claude Code's chat from the
+outside (confirmed against Claude Code's own docs — see `src/dataSources.ts`'s
+`loadSkills` comment). Each card's "Copy `/name`" button writes `/<name>` to
+the clipboard via `vscode.env.clipboard.writeText`; the person still pastes
+it into Claude's chat themselves. Categories default from the skill id
+(`speckit-*` → "Speckit Lifecycle", everything else → "Harness Tools")
+unless the skill's own frontmatter sets `metadata.category`.
+
+**Bundled skills, installed automatically.** This extension ships its own
+skills under `resources/skills/` (currently just `code-context-builder`, a
+self-contained source knowledge-graph builder — no harness checkout needed)
+and installs each one into the opened workspace's `.claude/skills/<id>/` on
+activation if it isn't there yet, so it shows up in the Skills view (and as
+`/<id>` in Claude Code's own chat) without a manual copy step. It only ever
+installs if missing, or updates if the bundled `SKILL.md`'s own
+`metadata.version` is strictly newer than what's on disk — a person's own
+edited copy, or a copy already as new or newer, is never overwritten. Turn
+this off entirely with the `aidlcJourney.installBundledSkills` setting.
 
 A BMAD pilot, and a Product Owner view (which needs real UI screenshots, not
 yet wired to anything), are deliberately not built here.
@@ -164,8 +254,10 @@ What I verified without a real VS Code instance: the data-loading logic
 end-to-end against a realistic fixture for all three view modes (`npm run
 verify` — includes explicit assertions that Dev shows development+review-phase
 guardrails with `related_tasks`/`related_files`, QA shows review-phase
-guardrails plus all four `test-results.json` statuses, and the Architect view
-correctly excludes both), every graceful-degradation path (missing/corrupt
+guardrails plus all four `test-results.json` statuses, the Architect view
+correctly excludes both, and the Architect-only "Constitution (project-level)"
+rail correctly picks up a non-feature evidence folder while never mistaking a
+real feature's evidence folder for one), every graceful-degradation path (missing/corrupt
 files), the live-update rendering path (simulated the exact
 `postMessage({type:"model", ...})` the file watcher sends and confirmed each
 webview re-renders in place without a reload), and a visual pass over all

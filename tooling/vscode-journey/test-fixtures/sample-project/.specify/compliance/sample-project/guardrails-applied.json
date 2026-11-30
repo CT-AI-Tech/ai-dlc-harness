@@ -1,0 +1,23 @@
+[
+  {
+    "id": "GR-MD-CLASS-001",
+    "title": "SaMD classification must be settled before spec work starts",
+    "phase": "constitution",
+    "binding_tier": "binding",
+    "applicability_tags": ["software-as-medical-device", "diagnostic"],
+    "finding": "Project self-assessed as Class II SaMD per the constitution record in docs/regulatory/samd-classification.md.",
+    "status": "passed",
+    "timestamp": "2026-11-20T09:00:00Z",
+    "evidence_refs": ["docs/regulatory/samd-classification.md"]
+  },
+  {
+    "id": "GR-GEN-AUDIT-001",
+    "title": "Every PHI access and status change needs an audit event",
+    "phase": "cross-cutting",
+    "binding_tier": "binding",
+    "applicability_tags": ["phi", "audit-trail"],
+    "finding": "Audit-trail mechanism not yet chosen at the project level; flagged for the first feature that touches PHI.",
+    "status": "flagged",
+    "timestamp": "2026-11-20T09:00:00Z"
+  }
+]

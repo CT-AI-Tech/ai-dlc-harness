@@ -1,0 +1,6 @@
+{
+  "tool_calls": [
+    { "name": "Bash", "summary": "ls -la" },
+    { "name": "Read", "summary": "package.json" }
+  ]
+}

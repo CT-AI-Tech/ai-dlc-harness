@@ -24,18 +24,40 @@
     availableFeatures: [],
     compliance: null,
     guardrails: [],
+    projectLevelGuardrails: [],
     flightPlan: null,
     testResults: [],
+    agentTrace: null,
+    agentJudgment: null,
+    skills: [],
     artifacts: {},
+    scorecard: { guardrails: { passed: 0, flagged: 0, blocked: 0, notChecked: 0, scriptVerified: 0 }, tests: null },
     notes: ["No model data was provided to this view."],
   };
+
+  const EMPTY_PAYLOAD = { architect: EMPTY_MODEL, dev: EMPTY_MODEL, qa: EMPTY_MODEL, skills: EMPTY_MODEL };
+
+  // Which top-level tab (Journey/Skills/Eval) and, within Journey, which
+  // persona sub-tab is active — both client-side-only UI state. The
+  // extension host no longer knows or cares which tab is showing; it always
+  // sends all four sub-models (architect/dev/qa/skills) in one payload.
+  let activeTab = "journey";
+  let activePersona = "architect";
 
   function renderHeader(model) {
     const title = document.getElementById("feature-title");
     const sub = document.getElementById("feature-sub");
     const links = document.getElementById("artifact-links");
 
-    const viewLabel = { architect: "Architect View", dev: "Dev / Lead View", qa: "QA View" }[model.viewMode] || "Architect View";
+    const viewLabel = { architect: "Architect View", dev: "Dev / Lead View", qa: "QA View", skills: "Skills" }[model.viewMode] || "Architect View";
+
+    if (model.viewMode === "skills") {
+      title.textContent = "AI-DLC Skills";
+      sub.textContent = `${(model.skills || []).length} skill(s) found under .claude/skills/`;
+      links.innerHTML = "";
+      return;
+    }
+
     title.textContent = model.flightPlan?.epic?.title
       ? model.flightPlan.epic.title
       : model.slug
@@ -62,6 +84,93 @@
     });
   }
 
+  // One slim row of counts, hidden entirely when no compliance config is
+  // wired up (every count would just be a meaningless zero). The "Tests"
+  // group only ever appears on the QA view — scorecard.tests is null
+  // everywhere else, same reasoning as model.testResults being QA-only.
+  function scChip(cls, count, title) {
+    return `<span class="sc-chip ${cls}" title="${esc(title)}">${esc(count)}</span>`;
+  }
+
+  function formatTokens(n) {
+    n = n || 0;
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+    if (n >= 1000) return (n / 1000).toFixed(1) + "K";
+    return String(n);
+  }
+
+  // Process metrics, not guardrail substance — a different axis ("how the
+  // agent worked" vs "did the result comply"), so this group renders even on
+  // a project with no compliance-config.yml at all.
+  function agentProcessChipsHtml(trace) {
+    const m = trace.metrics;
+    const totalTokens = (m.tokens.total_input || 0) + (m.tokens.total_output || 0);
+    return (
+      `<span class="sc-group"><span class="sc-group-label">Agent Process</span>` +
+      scChip("sc-ap-calls", m.total_tool_calls, `${m.unique_tools} unique tool(s) across ${m.total_turns} turn(s)`) +
+      scChip(m.redundant_call_count > 0 ? "sc-flagged" : "sc-ap-ok", m.redundant_call_count, "Exact-duplicate tool calls (same tool, same input, called again)") +
+      scChip(m.error_count > 0 ? "sc-blocked" : "sc-ap-ok", m.error_count, "Tool calls that errored") +
+      scChip("sc-ap-tokens", formatTokens(totalTokens), "Total input+output tokens across this window") +
+      `</span>`
+    );
+  }
+
+  function renderScorecard(model, tab) {
+    const el = document.getElementById("scorecard");
+    const sc = model.scorecard;
+    // Guardrail counts belong to the Journey tab; agent-process counts moved
+    // out to their own Eval tab — each scorecard group only ever shows on
+    // the tab that actually explains what it's counting.
+    const hasGuardrailData = tab === "journey" && !!model.compliance && !!sc;
+    const hasAgentData = tab === "eval" && !!model.agentTrace;
+    if (!hasGuardrailData && !hasAgentData) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+
+    let html = "";
+
+    if (hasGuardrailData) {
+      const g = sc.guardrails;
+      html +=
+        `<span class="sc-group"><span class="sc-group-label">Guardrails</span>` +
+        scChip("sc-passed", g.passed, "Passed") +
+        scChip("sc-flagged", g.flagged, "Flagged") +
+        scChip("sc-blocked", g.blocked, "Blocked") +
+        scChip("sc-unknown", g.notChecked, "Not yet checked") +
+        `</span>`;
+
+      // Separate group, not folded into the pass/flag/block counts above — this
+      // answers a different question ("how many were a script, not just agent
+      // judgment") that cuts across all four statuses above.
+      if (g.scriptVerified > 0) {
+        html +=
+          `<span class="sc-group"><span class="sc-group-label">Script-verified</span>` +
+          scChip("sc-script", g.scriptVerified, "Backed by a deterministic check script, not agent judgment alone") +
+          `</span>`;
+      }
+
+      if (sc.tests) {
+        const t = sc.tests;
+        html +=
+          `<span class="sc-group"><span class="sc-group-label">Tests</span>` +
+          scChip("sc-passed", t.passed, "Passed") +
+          scChip("sc-blocked", t.failed, "Failed") +
+          scChip("sc-flagged", t.notVerified, "Not verified") +
+          scChip("sc-unknown", t.notImplemented, "Not implemented") +
+          `</span>`;
+      }
+    }
+
+    if (hasAgentData) {
+      html += agentProcessChipsHtml(model.agentTrace);
+    }
+
+    el.innerHTML = html;
+    el.classList.remove("hidden");
+  }
+
   function featureLabel(f) {
     const bits = [];
     if (f.hasPlan) bits.push("plan ready");
@@ -79,7 +188,7 @@
     const badge = document.getElementById("viewing-badge");
     const features = model.availableFeatures || [];
 
-    if (features.length === 0) {
+    if (model.viewMode === "skills" || features.length === 0) {
       sel.classList.add("hidden");
       badge.classList.add("hidden");
       return;
@@ -242,6 +351,39 @@
     return /^https?:\/\//i.test(ref) ? ref.replace(/^https?:\/\//i, "") : ref;
   }
 
+  // Promoted to a full, always-visible section rather than a row of chips
+  // whose only detail lived in a hover tooltip (title="...") — this is the
+  // one place on a guardrail card where a machine, not the agent, is making
+  // the claim, so it gets shown with the same weight as the finding itself:
+  // the check's own name, the exact script that ran, its result, its full
+  // message, and whichever real files it inspected — nothing requires a
+  // hover to see.
+  function deterministicChecksSectionHtml(checkResults) {
+    if (!checkResults || checkResults.length === 0) return "";
+    const items = checkResults
+      .map((r) => {
+        const fileChips = (r.files || [])
+          .map((f) => `<span class="chip chip-link" data-openpath="${esc(f)}">${esc(f)}</span>`)
+          .join("");
+        return `
+          <div class="dc-item dc-item-${esc(r.result)}">
+            <div class="dc-item-row">
+              <span class="dc-check-name">${esc(r.check)}</span>
+              <span class="dc-badge dc-badge-${esc(r.result)}">${esc(r.result)}</span>
+            </div>
+            ${r.script ? `<span class="dc-script" data-scriptpath="${esc(r.script)}">${esc(r.script)}</span>` : ""}
+            <div class="dc-message">${esc(r.message || "(no message)")}</div>
+            ${fileChips ? `<div class="chips">${fileChips}</div>` : ""}
+          </div>`;
+      })
+      .join("");
+    return `
+      <div class="dc-section">
+        <div class="dc-heading">⚙ Deterministic Checks <span class="dc-count">${checkResults.length}</span></div>
+        ${items}
+      </div>`;
+  }
+
   // Shared by the Architect rail, Dev view's groupings, and QA's "Review
   // Guardrails" mini-rail — same card, same click-to-open behavior everywhere.
   //
@@ -263,16 +405,24 @@
       .map((r) => `<span class="chip chip-link chip-evidence" data-openpath="${esc(r)}">${esc(refLabel(r))}</span>`)
       .join("");
     const finding = g.evidence?.finding;
+    const isAutomated = g.evidence?.verification === "automated";
+    const checkResults = g.evidence?.check_results || [];
+    // Shown whenever this guardrail HAS checks registered, even before any
+    // evidence exists yet — "this one is mechanically checkable" is useful to
+    // know on its own, separate from whether it has actually been run.
+    const hasRegisteredChecks = (g.automated_checks || []).length > 0;
     return `
         <div class="g-card ${tier}">
           <div class="g-row1">
             <span class="g-id">${esc(g.id)}</span>
+            ${isAutomated ? `<span class="g-verified" title="status set/confirmed by a deterministic check, not agent judgment alone">⚙ script-verified</span>` : hasRegisteredChecks ? `<span class="g-checkable" title="this guardrail has deterministic checks registered, not yet run this pass">⚙ checkable</span>` : ""}
             <span class="g-tier ${tier}">${tier}</span>
           </div>
           <span class="g-title" data-path="${esc(g.path)}">${esc(g.title)}</span>
           <div class="g-summary">${esc(g.summary)}</div>
           <div class="g-status ${st}"><span class="dot"></span>${esc(statusLabel(g.evidence))}</div>
           ${finding ? `<div class="g-finding"><span class="g-finding-label">Why:</span> ${esc(finding)}</div>` : ""}
+          ${deterministicChecksSectionHtml(checkResults)}
           ${refLinks ? `<div class="g-evidence-row"><span class="g-finding-label">Evidence:</span> ${refLinks}</div>` : ""}
           ${taskChips || fileChips ? `<div class="chips">${taskChips}${fileChips}</div>` : ""}
         </div>`;
@@ -292,6 +442,39 @@
     containerEl.querySelectorAll(".chip-link").forEach((elm) => {
       elm.addEventListener("click", () => openFile(elm.getAttribute("data-openpath")));
     });
+    // A check's own script lives in the harness (same resolution as .g-title),
+    // not the workspace — e.g. checks/GR-HIPAA-SEC-001/audit-call-present.js.
+    containerEl.querySelectorAll(".dc-script").forEach((elm) => {
+      elm.addEventListener("click", () => {
+        const rel = elm.getAttribute("data-scriptpath");
+        if (!harnessPath || !rel) return;
+        openFile(harnessPath.replace(/\/$/, "") + "/" + rel);
+      });
+    });
+  }
+
+  // Constitution-phase guardrails checked before any feature existed —
+  // recovered from whatever fallback evidence folder the agent used (see
+  // loadProjectLevelEvidence), shown here so a reviewer doesn't have to know
+  // that distinction exists just to find it.
+  function renderConstitutionSection(model) {
+    const listEl = document.getElementById("constitution-list");
+    const emptyEl = document.getElementById("constitution-empty");
+    const guardrails = model.projectLevelGuardrails || [];
+
+    if (guardrails.length === 0) {
+      listEl.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = model.compliance
+        ? "No constitution-phase guardrails found yet — run /speckit-constitution to generate this."
+        : "No compliance-config.yml found — install the ai-dlc-compliance Speckit extension to see this here.";
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    listEl.classList.remove("hidden");
+    listEl.innerHTML = guardrails.map(guardrailCardHtml).join("");
+    wireGuardrailTitleClicks(listEl, model.compliance?.harness_path);
   }
 
   function renderGuardrails(model) {
@@ -461,36 +644,346 @@
     }
   }
 
+  // Deterministic agent-process drill-down — same data as the scorecard's
+  // "Agent Process" chips, expanded. Shown on every persona view (not gated
+  // by body[data-view], same as the scorecard/notes above it), since this is
+  // about how the agent worked on this feature, not a persona-specific lens.
+  function renderAgentProcess(model) {
+    const panelEl = document.getElementById("agent-process-panel");
+    const emptyEl = document.getElementById("agent-process-empty");
+    const contentEl = document.getElementById("agent-process-content");
+    const trace = model.agentTrace;
+
+    panelEl.classList.remove("hidden");
+
+    if (!trace) {
+      contentEl.classList.add("hidden");
+      contentEl.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = model.featureDirectory
+        ? "No agent-trace.json yet for this feature — run tooling/agent-eval/run-trace.js against the hook's transcript window to see agent process metrics here."
+        : "Open a Speckit feature to view its agent process metrics here.";
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    contentEl.classList.remove("hidden");
+
+    const m = trace.metrics;
+    const byToolChips = Object.entries(m.by_tool || {})
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, count]) => `<span class="ap-tool-chip">${esc(name)} <b>${esc(count)}</b></span>`)
+      .join("");
+
+    // Tier-2 (LLM-judge) findings, matched back onto their tier-1 (mechanical)
+    // counterpart by the same identifying fields the judge was given — never
+    // matched by array position, since the judge may have judged a different
+    // subset or order than what's in the trace today.
+    const judgment = model.agentJudgment;
+    const redundancyFinding = (g) =>
+      (judgment?.redundancy_findings || []).find((f) => f.name === g.name && f.input_summary === g.input_summary);
+    const errorFinding = (e) =>
+      (judgment?.error_findings || []).find((f) => f.name === e.name && f.timestamp === e.timestamp);
+
+    const verdictBadge = (verdict) => `<span class="aj-badge aj-verdict-${esc(verdict)}">${esc(verdict)}</span>`;
+    const causeBadge = (cause, adaptedWell) => {
+      const adapted =
+        adaptedWell === true ? `<span class="aj-badge aj-adapted-yes">adapted</span>` : adaptedWell === false ? `<span class="aj-badge aj-adapted-no">repeated</span>` : "";
+      return `<span class="aj-badge aj-cause-${esc(cause)}">${esc(cause)}</span>${adapted}`;
+    };
+
+    // Native <details>/<summary> — a one-line summary by default (tool,
+    // what, verdict), full reasoning only on click. No JS wiring needed for
+    // the toggle itself, and it reads as a familiar disclosure control
+    // rather than a wall of text shown all at once.
+    const redundantRows = (m.redundant_calls || [])
+      .slice(0, 8)
+      .map((g) => {
+        const f = redundancyFinding(g);
+        return `
+          <details class="ap-flag-item">
+            <summary>
+              <span class="chip">${esc(g.name)}</span>
+              <span class="ap-flag-summary">${esc(g.count)}× identical — ${esc(g.input_summary)}</span>
+              ${f ? verdictBadge(f.verdict) : ""}
+            </summary>
+            ${f ? `<div class="aj-reasoning">${esc(f.reasoning)}</div>` : `<div class="aj-reasoning">No judgment recorded for this redundant call yet.</div>`}
+          </details>`;
+      })
+      .join("");
+
+    const errorRows = (m.errors || [])
+      .slice(0, 8)
+      .map((e) => {
+        const f = errorFinding(e);
+        return `
+          <details class="ap-flag-item ap-error">
+            <summary>
+              <span class="chip">${esc(e.name)}</span>
+              <span class="ap-flag-summary">${esc(e.summary)}</span>
+              ${f ? causeBadge(f.root_cause, f.adapted_well) : ""}
+            </summary>
+            ${f ? `<div class="aj-reasoning">${esc(f.reasoning)}</div>` : `<div class="aj-reasoning">No judgment recorded for this error yet.</div>`}
+          </details>`;
+      })
+      .join("");
+
+    const tokens = m.tokens || {};
+    const totalTokens = (tokens.total_input || 0) + (tokens.total_output || 0);
+    contentEl.innerHTML = `
+      <div class="ap-stats-line">
+        <span class="ap-stat-item"><strong>${esc(m.total_tool_calls)}</strong> calls</span>
+        <span class="ap-stat-item"><strong>${esc(m.unique_tools)}</strong> tools</span>
+        <span class="ap-stat-item"><strong>${esc(m.total_turns)}</strong> turns</span>
+        <span class="ap-stat-item"><strong>${esc(formatTokens(totalTokens))}</strong> tokens</span>
+        <span class="ap-stat-item ap-stat-muted" title="Cache-read tokens (reused context, not re-processed)">${esc(formatTokens(tokens.total_cache_read))} cache read</span>
+      </div>
+      <div class="ap-tool-chips">${byToolChips || "<span class=\"ap-none\">none</span>"}</div>
+      <div class="ap-columns">
+        <div class="ap-col">
+          <div class="ap-col-title">Redundant calls (${esc(m.redundant_call_count)})</div>
+          ${redundantRows ? `<div class="ap-flag-list">${redundantRows}</div>` : `<div class="ap-none">No exact-duplicate calls.</div>`}
+        </div>
+        <div class="ap-col">
+          <div class="ap-col-title">Errors (${esc(m.error_count)})</div>
+          ${errorRows ? `<div class="ap-flag-list">${errorRows}</div>` : `<div class="ap-none">No tool-call errors.</div>`}
+        </div>
+      </div>
+      ${judgment ? renderJudgmentSummaryHtml(judgment) : `<div class="aj-none-block">No agent-judgment.json yet — the LLM-judge pass (tooling/agent-eval/judge-prompt.md) hasn't been run against this trace.</div>`}
+      <div class="ap-footer">
+        Window: ${esc(trace.window?.since || "session start")} → ${esc(trace.window?.until || "session end")}
+        · <span class="chip chip-link" id="ap-open-raw">open full trace JSON</span>
+        ${judgment ? `· <span class="chip chip-link" id="ap-open-judgment">open judgment JSON</span>` : ""}
+      </div>
+    `;
+    const evidenceDir = model.compliance?.evidence_dir || ".specify/compliance";
+    const openRaw = document.getElementById("ap-open-raw");
+    if (openRaw && model.slug) {
+      // Same evidence folder this panel's own data came from — resolved the
+      // same workspace-relative way related_files/evidence_refs chips already are.
+      openRaw.addEventListener("click", () => openFile(`${evidenceDir}/${model.slug}/agent-trace.json`));
+    }
+    const openJudgment = document.getElementById("ap-open-judgment");
+    if (openJudgment && model.slug) {
+      openJudgment.addEventListener("click", () => openFile(`${evidenceDir}/${model.slug}/agent-judgment.json`));
+    }
+  }
+
+  // Tier-2 findings that don't attach to a specific tier-1 row — the overall
+  // pattern across flagged items, the token-efficiency verdict, and grounded
+  // recommendations. Shown once, below the by-tool/redundant/error columns.
+  function renderJudgmentSummaryHtml(judgment) {
+    const te = judgment.token_efficiency || {};
+    const recs = (judgment.recommendations || [])
+      .map((r) => `<div class="aj-rec"><div class="aj-rec-issue">${esc(r.issue)}</div><div class="aj-rec-text">${esc(r.recommendation)}</div></div>`)
+      .join("");
+    return `
+      <div class="aj-summary">
+        <div class="aj-summary-row">
+          <span class="aj-summary-label">Judgment (LLM)</span>
+          <span class="aj-badge aj-te-${esc(te.verdict || "unknown")}" title="${esc(te.reasoning || "")}">${esc(te.verdict || "unknown")}</span>
+        </div>
+        ${judgment.pattern_summary ? `<div class="aj-pattern">${esc(judgment.pattern_summary)}</div>` : ""}
+        ${recs ? `<div class="aj-recs">${recs}</div>` : `<div class="aj-none">No grounded recommendations this run.</div>`}
+      </div>
+    `;
+  }
+
+  // --- skills view: a browsable catalog of .claude/skills/, not a remote
+  // control for Claude's chat (no extension can invoke or insert into it —
+  // see the note rendered in index.html and the copySkill handler in
+  // extension.ts). Category/search state lives here, outside the DOM nodes
+  // renderSkillsList rebuilds each call, so a file-watcher-triggered refresh
+  // doesn't reset what the person was filtering by.
+  let skillsActiveCategory = "all";
+
+  function copySkill(name) {
+    vscodeApi.postMessage({ type: "copySkill", name });
+  }
+
+  function skillCardHtml(s) {
+    return `
+      <div class="skill-card">
+        <div class="skill-row1">
+          <span class="skill-name" data-path="${esc(s.path)}">${esc(s.name)}</span>
+          <span class="skill-slash">/${esc(s.name)}</span>
+        </div>
+        <div class="skill-desc">${esc(s.description || "(no description in frontmatter)")}</div>
+        ${s.argumentHint ? `<div class="skill-hint"><span class="g-finding-label">Args:</span> ${esc(s.argumentHint)}</div>` : ""}
+        <div class="skill-actions">
+          <button type="button" class="skill-copy-btn" data-skill="${esc(s.name)}">Copy /${esc(s.name)}</button>
+          <span class="chip chip-link skill-open" data-path="${esc(s.path)}">open SKILL.md</span>
+          ${!s.userInvocable ? `<span class="chip" title="disable-model-invocation / user-invocable:false in frontmatter">model-only</span>` : ""}
+        </div>
+      </div>`;
+  }
+
+  function renderSkillsList(model) {
+    const listEl = document.getElementById("skills-list");
+    const emptyEl = document.getElementById("skills-empty");
+    const all = model.skills || [];
+
+    if (all.length === 0) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = "No skills found under .claude/skills/ in this workspace yet.";
+      return;
+    }
+    emptyEl.classList.add("hidden");
+
+    const query = (document.getElementById("skills-search")?.value || "").trim().toLowerCase();
+    const filtered = all.filter((s) => {
+      if (skillsActiveCategory !== "all" && s.category !== skillsActiveCategory) return false;
+      if (!query) return true;
+      return s.name.toLowerCase().includes(query) || (s.description || "").toLowerCase().includes(query);
+    });
+
+    if (filtered.length === 0) {
+      listEl.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = "No skills match this search/category.";
+      return;
+    }
+    listEl.classList.remove("hidden");
+
+    const byCategory = new Map();
+    filtered.forEach((s) => {
+      if (!byCategory.has(s.category)) byCategory.set(s.category, []);
+      byCategory.get(s.category).push(s);
+    });
+
+    let html = "";
+    for (const [category, items] of byCategory) {
+      html += `<div class="group-section"><div class="group-heading">${esc(category)} <span class="skill-count">${items.length}</span></div>${items.map(skillCardHtml).join("")}</div>`;
+    }
+    listEl.innerHTML = html;
+
+    listEl.querySelectorAll(".skill-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        copySkill(btn.getAttribute("data-skill"));
+        const original = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.textContent = original), 1200);
+      });
+    });
+    listEl.querySelectorAll(".skill-name, .skill-open").forEach((elm) => {
+      elm.addEventListener("click", () => openFile(elm.getAttribute("data-path")));
+    });
+  }
+
+  function renderSkillsContent(model) {
+    const categoriesEl = document.getElementById("skills-categories");
+    const categories = ["all", ...new Set((model.skills || []).map((s) => s.category))];
+    categoriesEl.innerHTML = categories
+      .map(
+        (c) =>
+          `<button type="button" class="skills-cat-chip${c === skillsActiveCategory ? " active" : ""}" data-cat="${esc(c)}">${esc(c === "all" ? "All" : c)}</button>`
+      )
+      .join("");
+    categoriesEl.querySelectorAll(".skills-cat-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        skillsActiveCategory = btn.getAttribute("data-cat");
+        renderSkillsContent(model);
+      });
+    });
+
+    const searchEl = document.getElementById("skills-search");
+    searchEl.oninput = () => renderSkillsList(model);
+
+    renderSkillsList(model);
+  }
+
+  // '/' focuses the skills search box, same convention the Skills Marketplace
+  // UI this was modeled on uses — only when not already typing somewhere else.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "/" || document.body.dataset.view !== "skills") return;
+    const active = document.activeElement;
+    if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) return;
+    e.preventDefault();
+    document.getElementById("skills-search")?.focus();
+  });
+
   function renderNotes(model) {
     const el = document.getElementById("notes");
     const notes = model.notes || [];
     el.innerHTML = notes.map((n) => `<div>· ${esc(n)}</div>`).join("");
   }
 
-  function renderAll(model) {
+  function renderTopTabs() {
+    document.querySelectorAll(".top-tab-btn").forEach((btn) => {
+      const isActive = btn.getAttribute("data-tab") === activeTab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.onclick = () => {
+        activeTab = btn.getAttribute("data-tab");
+        renderAll(lastPayload);
+      };
+    });
+  }
+
+  function renderPersonaTabs() {
+    document.querySelectorAll(".persona-tab-btn").forEach((btn) => {
+      const isActive = btn.getAttribute("data-persona") === activePersona;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.onclick = () => {
+        activePersona = btn.getAttribute("data-persona");
+        renderAll(lastPayload);
+      };
+    });
+  }
+
+  // Kept so a tab/persona click (which re-renders without a fresh message
+  // from the extension host) always has the last real payload to redraw —
+  // never re-renders stale EMPTY_PAYLOAD data after the real one arrived.
+  let lastPayload = EMPTY_PAYLOAD;
+
+  function renderAll(payload) {
+    lastPayload = payload;
+    document.body.dataset.tab = activeTab;
+
+    // Journey and Eval both key off whichever persona is selected (Eval has
+    // no persona switcher of its own — agentTrace/agentJudgment are
+    // identical across architect/dev/qa, so reusing the current selection
+    // is correct, not a compromise); Skills is its own, persona-independent
+    // sub-model.
+    const model = activeTab === "skills" ? payload.skills : payload[activePersona] || payload.architect;
     document.body.dataset.view = model.viewMode || "architect";
+
+    renderTopTabs();
     renderHeader(model);
+    renderScorecard(model, activeTab);
     renderFeatureSwitcher(model);
-    if (model.viewMode === "dev") {
-      renderDevContent(model);
-    } else if (model.viewMode === "qa") {
-      renderQaContent(model);
-    } else {
-      renderGraph(model);
-      renderGuardrails(model);
+
+    if (activeTab === "journey") {
+      renderPersonaTabs();
+      if (activePersona === "dev") {
+        renderDevContent(payload.dev);
+      } else if (activePersona === "qa") {
+        renderQaContent(payload.qa);
+      } else {
+        renderGraph(payload.architect);
+        renderConstitutionSection(payload.architect);
+        renderGuardrails(payload.architect);
+      }
+    } else if (activeTab === "skills") {
+      renderSkillsContent(payload.skills);
+    } else if (activeTab === "eval") {
+      renderAgentProcess(model);
     }
     renderNotes(model);
   }
 
   window.addEventListener("message", (event) => {
     const msg = event.data;
-    if (msg && msg.type === "model" && msg.model) {
-      renderAll(msg.model);
+    if (msg && msg.type === "model" && msg.payload) {
+      renderAll(msg.payload);
     }
   });
 
-  renderAll(window.__AIDLC_MODEL__ || EMPTY_MODEL);
-  // Tell the extension host we're ready — it re-sends the current model in
+  renderAll(window.__AIDLC_MODEL__ || EMPTY_PAYLOAD);
+  // Tell the extension host we're ready — it re-sends the current payload in
   // case it changed between the initial HTML render and this script running.
   vscodeApi.postMessage({ type: "ready" });
 })();
