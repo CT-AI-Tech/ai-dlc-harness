@@ -296,6 +296,42 @@ export interface SkillSummary {
   userInvocable: boolean;
 }
 
+/**
+ * One per-skill scorecard, produced by an LLM-judge pass over a skill's
+ * SKILL.md against a fixed rubric (see
+ * tooling/agent-eval/skill-quality-judge-prompt.md) — NOT mechanically
+ * checkable, since "is this skill well-written" is a qualitative read, same
+ * honesty tier as agent-judgment.json. `rule_id`/`rule` are carried on each
+ * criterion (not just looked up by position) so a rubric that gets
+ * reordered or partially re-run still displays correctly.
+ */
+export interface SkillQualityCriterion {
+  rule_id: string;
+  rule: string;
+  score: number;
+  max: number;
+  reason: string;
+}
+
+export interface SkillQualityEntry {
+  skill_id: string;
+  overall_score: number;
+  overall_max: number;
+  criteria: SkillQualityCriterion[];
+}
+
+export interface SkillQualityReport {
+  schema_version: string;
+  judged_at: string;
+  judge: "llm" | string;
+  judge_model?: string;
+  /** Where the rubric itself came from — this one is modeled on a specific
+   *  talk's "10 rules," not an in-house standard, so the provenance matters
+   *  enough to carry on the evidence itself, not just in a doc comment. */
+  rules_source?: string;
+  skills: SkillQualityEntry[];
+}
+
 export interface GuardrailWithEvidence extends GuardrailIndexEntry {
   evidence: EvidenceEntry | null; // null => "not yet checked"
 }
@@ -382,6 +418,9 @@ export interface JourneyModel {
    *  architect-only: computing it elsewhere would just push an unrelated
    *  "no skills found" note onto every other view's footer. */
   skills: SkillSummary[];
+  /** Populated only on the "skills" view, alongside `skills` itself — null
+   *  when the quality-judge pass hasn't been run yet for this project. */
+  skillQuality: SkillQualityReport | null;
   artifacts: ArtifactLinks;
   /** Compact counts for the top-of-view scorecard — derived from the fields
    *  above, not a separate data source. */
@@ -534,6 +573,26 @@ export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSu
     notes.push("No skills found under .claude/skills/ — nothing to list on the Skills view yet.");
   }
   return skills;
+}
+
+/**
+ * Parses the LLM-judge skill-quality scorecard written per
+ * tooling/agent-eval/skill-quality-judge-prompt.md. Absence is the common
+ * case — this is a manual, standalone pass, not wired into any hook — so it
+ * degrades the same way every other sidecar here does: a note, never a
+ * failure.
+ */
+export function loadSkillQuality(workspaceRoot: string, notes: string[] = []): SkillQualityReport | null {
+  const report = readJsonSafe<SkillQualityReport>(
+    path.join(workspaceRoot, ".specify", "compliance", "skill-quality.json")
+  );
+  if (!report || !Array.isArray(report.skills)) {
+    notes.push(
+      "No skill-quality.json yet — run the skill-quality judge pass (tooling/agent-eval/skill-quality-judge-prompt.md) to see per-skill scorecards here."
+    );
+    return null;
+  }
+  return report;
 }
 
 function copyDirRecursive(src: string, dest: string): void {
@@ -966,6 +1025,7 @@ export function buildJourneyModel(
   // The skills browser is project-wide, not feature- or guardrail-specific —
   // same reasoning as flightPlan/testResults being view-specific loads below.
   const skills = viewMode === "skills" ? loadSkills(workspaceRoot, notes) : [];
+  const skillQuality = viewMode === "skills" ? loadSkillQuality(workspaceRoot, notes) : null;
 
   let guardrails: GuardrailWithEvidence[] = [];
   let projectLevelGuardrails: GuardrailWithEvidence[] = [];
@@ -1030,6 +1090,7 @@ export function buildJourneyModel(
     agentTrace,
     agentJudgment,
     skills,
+    skillQuality,
     artifacts,
     scorecard,
     notes,

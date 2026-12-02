@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "judged_at": "2026-12-02T00:00:00.000Z",
+  "judge": "llm",
+  "judge_model": "claude-sonnet-5",
+  "rules_source": "\"8 Tips for Writing Agent Skills\", Philipp Schmid, philschmid.de, April 2026",
+  "skills": [
+    {
+      "skill_id": "code-context-builder",
+      "overall_score": 11,
+      "overall_max": 16,
+      "criteria": [
+        { "rule_id": "skill-type-clarity", "rule": "Know what kind of skill this is", "score": 1, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "description-trigger", "rule": "Nail the description", "score": 2, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "instructions-not-essays", "rule": "Write instructions, not essays", "score": 2, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "lean-body", "rule": "Keep it lean", "score": 2, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "right-level-of-freedom", "rule": "Set the right level of freedom", "score": 2, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "negative-cases", "rule": "Don't skip negative cases", "score": 1, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "tested-before-ship", "rule": "Test it before you ship it", "score": 1, "max": 2, "reason": "Fixture reason." },
+        { "rule_id": "retirement-awareness", "rule": "Know when to retire a skill", "score": 0, "max": 2, "reason": "Fixture reason." }
+      ]
+    }
+  ]
+}
