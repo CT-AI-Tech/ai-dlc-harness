@@ -150,9 +150,12 @@ header h1 { font-size: 16px; margin: 0; }
 .top-tab-btn:hover { color: var(--fg); }
 .top-tab-btn.active { color: var(--fg); border-bottom-color: var(--accent); }
 
-/* --- persona sub-tabs, inside the Journey tab only --- */
-.persona-tabs { display: flex; gap: 6px; padding: 10px 20px 0; }
-.persona-tab-btn {
+/* --- persona sub-tabs (Journey tab) and eval sub-tabs (Eval tab) — same
+   look, same markup shape, different class per nav so their click handlers
+   (which key off different data attributes) never pick up each other's
+   buttons via a shared selector. --- */
+.persona-tabs, .eval-tabs-nav { display: flex; gap: 6px; padding: 10px 20px 0; }
+.persona-tab-btn, .eval-tab-btn {
   font-size: 11.5px;
   padding: 4px 11px;
   border-radius: 12px;
@@ -162,8 +165,8 @@ header h1 { font-size: 16px; margin: 0; }
   cursor: pointer;
   font-family: inherit;
 }
-.persona-tab-btn:hover { border-color: var(--accent); color: var(--fg); }
-.persona-tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.persona-tab-btn:hover, .eval-tab-btn:hover { border-color: var(--accent); color: var(--fg); }
+.persona-tab-btn.active, .eval-tab-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 #main {
   display: grid;
@@ -180,7 +183,11 @@ header h1 { font-size: 16px; margin: 0; }
 body:not([data-tab="journey"]) #main,
 body:not([data-tab="journey"]) .persona-tabs { display: none; }
 body:not([data-tab="skills"]) #skills-panel { display: none; }
-body:not([data-tab="eval"]) #agent-process-panel { display: none; }
+body:not([data-tab="eval"]) #eval-tabs,
+body:not([data-tab="eval"]) #agent-process-panel,
+body:not([data-tab="eval"]) #skill-quality-panel { display: none; }
+body[data-tab="eval"][data-evaltab="process"] #skill-quality-panel { display: none; }
+body[data-tab="eval"][data-evaltab="skills"] #agent-process-panel { display: none; }
 
 #dev-panel, #qa-panel { display: none; }
 body:not([data-view="architect"]) #graph-panel,
@@ -589,3 +596,27 @@ footer#notes:empty { display: none; }
 .aj-rec-text { font-size: 11.5px; color: var(--fg); margin-top: 2px; }
 .aj-none, .aj-none-block { font-size: 11.5px; color: var(--muted); }
 .aj-none-block { margin-top: 14px; border-top: 1px dashed var(--border); padding-top: 10px; }
+
+/* --- skill quality panel (Eval > Skills sub-tab): LLM-judge scorecards per
+   installed skill against a fixed rubric (Philipp Schmid's "8 Tips for
+   Writing Agent Skills") — qualitative judgment, not a mechanical check,
+   same honesty tier as agent-judgment.json. Every criterion's score + reason
+   is always visible, same "highlight it, don't hide it" treatment as the
+   Deterministic Checks section on a guardrail card. */
+.skill-quality-panel { margin: 0 20px 16px; padding-top: 4px; }
+#skill-quality-list { display: flex; flex-direction: column; gap: 12px; margin-top: 10px; }
+.sq-card { border: 1px solid var(--border); border-radius: 6px; background: var(--card); overflow: hidden; }
+.sq-card-header { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+.sq-skill-name { font-family: var(--vscode-editor-font-family, monospace); font-weight: 700; font-size: 13px; }
+.sq-overall { font-size: 12.5px; font-weight: 700; padding: 3px 10px; border-radius: 10px; color: #fff; white-space: nowrap; }
+.sq-overall.sq-tier-good { background: var(--status-passed); }
+.sq-overall.sq-tier-mixed { background: var(--status-flagged); color: #1a1300; }
+.sq-overall.sq-tier-poor { background: var(--status-blocked); }
+.sq-criterion { padding: 8px 12px; border-top: 1px solid var(--border); }
+.sq-criterion:first-child { border-top: none; }
+.sq-criterion-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.sq-rule-name { font-size: 12px; font-weight: 600; color: var(--fg); }
+.sq-score { font-size: 11px; font-family: var(--vscode-editor-font-family, monospace); color: var(--muted); white-space: nowrap; }
+.sq-score.sq-score-full { color: var(--status-passed); }
+.sq-score.sq-score-zero { color: var(--status-blocked); }
+.sq-reason { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }

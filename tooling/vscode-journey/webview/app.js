@@ -30,6 +30,7 @@
     agentTrace: null,
     agentJudgment: null,
     skills: [],
+    skillQuality: null,
     artifacts: {},
     scorecard: { guardrails: { passed: 0, flagged: 0, blocked: 0, notChecked: 0, scriptVerified: 0 }, tests: null },
     notes: ["No model data was provided to this view."],
@@ -43,6 +44,9 @@
   // sends all four sub-models (architect/dev/qa/skills) in one payload.
   let activeTab = "journey";
   let activePersona = "architect";
+  // Eval's own sub-tab: "process" (Agent Process) or "skills" (Skill
+  // Quality) — same pattern as the persona sub-tabs, one level deeper.
+  let evalSubTab = "process";
 
   function renderHeader(model) {
     const title = document.getElementById("feature-title");
@@ -934,6 +938,81 @@
     });
   }
 
+  function renderEvalTabs() {
+    document.querySelectorAll(".eval-tab-btn").forEach((btn) => {
+      const isActive = btn.getAttribute("data-evaltab") === evalSubTab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.onclick = () => {
+        evalSubTab = btn.getAttribute("data-evaltab");
+        renderAll(lastPayload);
+      };
+    });
+  }
+
+  function sqScoreTier(score, max) {
+    if (!max) return "mixed";
+    const pct = score / max;
+    if (pct >= 0.8) return "good";
+    if (pct >= 0.5) return "mixed";
+    return "poor";
+  }
+
+  // LLM-judge scorecards per installed skill against a fixed rubric
+  // (Philipp Schmid's "8 Tips for Writing Agent Skills") — every criterion's
+  // score + reason shown directly, same "section, not a tooltip" treatment
+  // as the Deterministic Checks section on a guardrail card.
+  function renderSkillQuality(model) {
+    const listEl = document.getElementById("skill-quality-list");
+    const emptyEl = document.getElementById("skill-quality-empty");
+    const report = model.skillQuality;
+
+    if (!report || !report.skills || report.skills.length === 0) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = "No skill-quality.json yet — run the skill-quality judge pass to see per-skill scorecards here.";
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    listEl.classList.remove("hidden");
+
+    // Match each skill's quality entry back to its catalog entry (for the
+    // display name) by id — never by array position, same discipline as the
+    // agent-judgment/trace matching elsewhere in this file.
+    const skillsById = new Map((model.skills || []).map((s) => [s.id, s]));
+
+    listEl.innerHTML = report.skills
+      .map((entry) => {
+        const skill = skillsById.get(entry.skill_id);
+        const displayName = skill ? skill.name : entry.skill_id;
+        const tier = sqScoreTier(entry.overall_score, entry.overall_max);
+        const criteriaHtml = (entry.criteria || [])
+          .map((c) => {
+            const scoreClass = c.score >= c.max ? "sq-score-full" : c.score <= 0 ? "sq-score-zero" : "";
+            return `
+              <div class="sq-criterion">
+                <div class="sq-criterion-row">
+                  <span class="sq-rule-name">${esc(c.rule)}</span>
+                  <span class="sq-score ${scoreClass}">${esc(c.score)}/${esc(c.max)}</span>
+                </div>
+                <div class="sq-reason">${esc(c.reason)}</div>
+              </div>`;
+          })
+          .join("");
+        return `
+          <div class="sq-card">
+            <div class="sq-card-header">
+              <span class="sq-skill-name">${esc(displayName)}</span>
+              <span class="sq-overall sq-tier-${tier}">${esc(entry.overall_score)}/${esc(entry.overall_max)}</span>
+            </div>
+            ${criteriaHtml}
+          </div>`;
+      })
+      .join("");
+  }
+
   // Kept so a tab/persona click (which re-renders without a fresh message
   // from the extension host) always has the last real payload to redraw —
   // never re-renders stale EMPTY_PAYLOAD data after the real one arrived.
@@ -970,7 +1049,16 @@
     } else if (activeTab === "skills") {
       renderSkillsContent(payload.skills);
     } else if (activeTab === "eval") {
-      renderAgentProcess(model);
+      renderEvalTabs();
+      document.body.dataset.evaltab = evalSubTab;
+      if (evalSubTab === "skills") {
+        // skillQuality is only ever populated on the "skills" sub-model
+        // (loaded alongside the skills catalog itself), not on
+        // architect/dev/qa — reuse that model here rather than `model`.
+        renderSkillQuality(payload.skills);
+      } else {
+        renderAgentProcess(model);
+      }
     }
     renderNotes(model);
   }

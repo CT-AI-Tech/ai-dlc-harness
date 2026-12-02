@@ -318,6 +318,24 @@ assert(noFrontmatterSkill.category === "Harness Tools", "a non-speckit-* id with
 
 console.log("\nAll skills-view assertions passed.");
 
+console.log("\n--- skill quality (LLM-judge scorecards per installed skill) ---");
+assert(skillsModel.skillQuality !== null, "skills view must load skill-quality.json when it exists");
+assert(skillsModel.skillQuality.skills.length === 1, "expected 1 fixture skill-quality entry");
+const ccbQuality = skillsModel.skillQuality.skills.find((s) => s.skill_id === "code-context-builder");
+assert(!!ccbQuality, "code-context-builder's quality entry must round-trip");
+assert(ccbQuality.overall_score === 11 && ccbQuality.overall_max === 16, "overall score/max must round-trip unchanged");
+assert(ccbQuality.criteria.length === 8, "all 8 rubric criteria must round-trip, never dropped");
+assert(
+  ccbQuality.criteria[0].rule_id === "skill-type-clarity" && ccbQuality.criteria[0].score === 1,
+  "a specific criterion's rule_id/score must round-trip exactly"
+);
+
+assert(model.skillQuality === null, "architect view must not load skillQuality (skills-view-only, same as skills itself)");
+assert(devModel.skillQuality === null, "dev view must not load skillQuality");
+assert(qaModel.skillQuality === null, "qa view must not load skillQuality");
+
+console.log("\nAll skill-quality assertions passed.");
+
 console.log("\n--- bundled-skill auto-install (installBundledSkillIfNeeded) ---");
 const scratchRoot = path.join(__dirname, "install-scratch");
 fs.rmSync(scratchRoot, { recursive: true, force: true });
