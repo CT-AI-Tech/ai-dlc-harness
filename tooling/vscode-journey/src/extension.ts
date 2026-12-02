@@ -7,7 +7,7 @@ import { buildJourneyModel, installBundledSkillIfNeeded, JourneyModel } from "./
 // .claude/skills/ on activation, so they're available as /<id> without a
 // manual copy step. Add future bundled skills to this list — the install
 // logic itself (installBundledSkillIfNeeded) is already generic.
-const BUNDLED_SKILLS = ["code-context-builder", "skill-quality-judge"];
+const BUNDLED_SKILLS = ["code-context-builder", "skill-quality-judge", "compliance-check"];
 
 function installBundledSkills(
   workspaceRoot: string,
