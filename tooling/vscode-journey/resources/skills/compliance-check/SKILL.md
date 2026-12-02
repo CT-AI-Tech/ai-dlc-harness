@@ -1,12 +1,12 @@
 ---
 name: compliance-check
 description: Load only the AI-DLC harness guardrails relevant to the current vertical and lifecycle phase, and surface binding/advisory findings. Use after generating or implementing code to check it against applicable guardrails, or whenever asked to check/audit this project's compliance guardrails.
-argument-hint: "Optional: which phase to check (constitution|development|review) — defaults to review (post-implementation) when invoked directly rather than by a Speckit hook"
+argument-hint: "Optional: which phase(s) to check (constitution|development|review) — defaults to a full sweep of every enabled phase when invoked directly rather than by a Speckit hook"
 compatibility: Requires spec-kit project structure with .specify/ directory
 metadata:
   author: ai-dlc-harness
   source: ai-dlc-compliance:commands/speckit.ai-dlc-compliance.check.md
-  version: 0.2.0
+  version: 0.4.0
   category: "Speckit Lifecycle"
 user-invocable: true
 disable-model-invocation: false
@@ -22,16 +22,48 @@ the whole harness, only the handful of entries that match this project's
 vertical and the current lifecycle phase — and tells the user/agent what
 applies before they continue.
 
-## Step 1 — Load config, auto-fetch the harness if missing, degrade gracefully if absent
+## Step 1 — Load config, bootstrap or auto-fetch what's missing, never silently skip a direct request
 
 Read `.specify/extensions/ai-dlc-compliance/compliance-config.yml`.
 
-- If it does not exist: skip silently with a one-line note
-  (`[ai-dlc-compliance] no compliance-config.yml found, skipping guardrail check`).
-  Do not block the calling command.
 - If it exists, read `harness_path`, `vertical`, and `harness_repo_url` (defaults to
   `https://github.com/CT-AI-Tech/ai-dlc-harness.git` when the field is absent from the
   config — only set it by hand to point at a fork, mirror, or private checkout).
+- If it does not exist **and a Speckit hook fired this command** (not a direct
+  invocation — see Step 2): skip silently with a one-line note
+  (`[ai-dlc-compliance] no compliance-config.yml found, skipping guardrail check`).
+  Do not block the calling command. Most Spec Kit projects never install this
+  extension at all, and a hook firing on every plan/tasks/implement call is not
+  licence to write config files into projects that never asked for compliance
+  checking.
+- If it does not exist **and this is a direct invocation** (the user or the
+  agent asked for a guardrail/compliance check by name, not a hook): bootstrap
+  a minimal config instead of skipping — the user explicitly asked for a real
+  check, so give them one:
+  1. Default `harness_path` to `"../ai-dlc-harness"` and `harness_repo_url` to
+     `https://github.com/CT-AI-Tech/ai-dlc-harness.git` (same defaults as the
+     real Speckit extension's own `config-template.yml`), unless the user's
+     invocation names a different path/fork.
+  2. Resolve `harness_path` using the exact steps below (clone or zip-fetch it
+     if missing) — needed before `vertical` can be determined.
+  3. Determine `vertical`: if the user's invocation names one, use it.
+     Otherwise list the directories under `<harness_path>/verticals/`
+     (excluding `_template`) and ask the user which one applies to this
+     project — never guess silently; the vertical decides which guardrails
+     ever get surfaced, for every check from here on.
+  4. Write `.specify/extensions/ai-dlc-compliance/compliance-config.yml` with
+     the resolved `harness_path`, `harness_repo_url`, `vertical`,
+     `block_on_binding: true`, `enabled_phases: {constitution: true,
+     development: true, review: true}`, `evidence_dir: ".specify/compliance"`
+     — the same shape `config-template.yml` writes when the real Speckit
+     extension is installed via `specify extension add`.
+  5. Report once, visibly: `[ai-dlc-compliance] no compliance-config.yml
+     found; bootstrapped one at .specify/extensions/ai-dlc-compliance/
+     compliance-config.yml (vertical: <vertical>) since this was a direct
+     request` — so it's obvious later this came from a direct check, not a
+     real extension install, and the user can edit or replace it.
+  6. Continue with the rest of this skill exactly as if the file had already
+     existed.
 
 **Resolve `harness_path`:**
 
@@ -58,10 +90,10 @@ Read `.specify/extensions/ai-dlc-compliance/compliance-config.yml`.
 3. If `harness_path` now resolves (pre-existing or just auto-fetched) but
    `registry/guardrail-index.yaml` is still missing or unparsable, warn once and skip.
 
-## Step 2 — Determine the lifecycle phase
+## Step 2 — Determine which phase(s) to check
 
-If a Speckit hook fired this command, map the hook event to a harness
-`lifecycle_phase`:
+If a Speckit hook fired this command, map the hook event to exactly **one**
+harness `lifecycle_phase`, as before:
 
 | Hook event | Harness phase | Config gate |
 |---|---|---|
@@ -72,18 +104,25 @@ If a Speckit hook fired this command, map the hook event to a harness
 
 **If there is no hook event** — this skill was invoked directly, by name, by
 the user or the agent (not dispatched by a Speckit hook) — resolve the phase
-instead from `$ARGUMENTS`:
+*set* instead from `$ARGUMENTS`:
 
-- If `$ARGUMENTS` names a phase or a recognizable synonym (`constitution`;
-  `development`, `plan`, or `tasks`; `review`, `implement`, or `implementation`),
-  use that phase.
-- Otherwise, **default to `review`**. The natural moment for someone to invoke
-  this directly is checking code that's already been written against the
-  guardrails that apply to it — the same phase `after_implement` checks. Note
-  in the Step 7 report that the phase was defaulted, not hook-triggered, so
-  the user can ask for a different phase if they meant one.
+- If `$ARGUMENTS` names one or more specific phases or recognizable synonyms
+  (`constitution`; `development`, `plan`, or `tasks`; `review`, `implement`,
+  or `implementation`), check only those.
+- Otherwise, **check every phase with `enabled_phases.<phase> == true`** —
+  `constitution`, `development`, and `review` together, in one pass. A direct
+  invocation has no single lifecycle moment to anchor to the way a hook does;
+  someone asking "check my code against the guardrails" wants a full sweep of
+  everything applicable right now, not just whichever one phase happens to
+  map to "after the code was written." Checking only `review` would silently
+  leave every `development`-phase guardrail (e.g. the cross-cutting
+  engineering-standards entries) permanently "not yet checked" unless the
+  user happens to know to invoke this again with a different phase argument.
+  Note in the Step 7 report that this was a full sweep, not hook-triggered, so
+  the user can ask for just one phase next time if that's all they want.
 
-If the resolved phase's `enabled_phases.<phase>` is `false`, skip silently.
+A phase whose `enabled_phases.<phase>` is `false` is dropped from the set
+silently (for a hook-triggered single-phase run, this means skip entirely).
 
 ## Step 3 — Query the index, not the guardrail content
 
@@ -92,10 +131,17 @@ entire point of the index; never open every guardrail file to decide relevance).
 Filter entries where:
 
 1. `vertical == <this project's configured vertical>` OR `vertical == "cross-cutting"`
-2. `lifecycle_phase == <resolved phase>` OR `lifecycle_phase == "cross-cutting"`
+2. `lifecycle_phase` is one of the phases resolved in Step 2, OR `lifecycle_phase == "cross-cutting"`
 
-Derive a handful of task tags from the artifact the hook fired on (the constitution
-draft, the plan, the task list, or the implemented diff) — feature keywords like
+This naturally produces one combined matched set across every phase in scope
+for this run — a `cross-cutting`-phase entry appears once even when several
+phases are being checked, and each entry keeps its own declared
+`lifecycle_phase` (used as `phase` in Step 6's evidence, and for grouping the
+Step 7 report), which is not necessarily the same as the phase that happened
+to trigger this run.
+
+Derive a handful of task tags from the artifact(s) in scope — the constitution
+draft, the plan, the task list, or the implemented code — feature keywords like
 "connected", "network", "PHI", "patient data", "diagnostic", "research export", etc.
 Prefer more tags over fewer; intersect them against each entry's
 `applicability_tags`. If no tags clearly apply but the vertical+phase filter already
@@ -108,14 +154,35 @@ Open only the `path` values of entries that survived Step 3 — typically 1-4 fi
 never the whole vertical. This is the only point where full guardrail prose enters
 context.
 
-## Step 5 — Apply binding_tier
+## Step 5 — Apply binding_tier to every matched guardrail, then gate once
+
+**Evaluate every guardrail that survived Step 3 before acting on any of
+them.** Hitting one blocking finding is never a reason to stop evaluating the
+rest — binding_tier only decides how a guardrail's own result is *reported*,
+not whether the other matched guardrails get checked at all. A user who asked
+for a compliance check expects a full result, not whichever finding came
+first.
 
 - **`binding`**: treat as a hard constraint on the artifact being checked. If the
   constitution/plan/tasks/implementation conflicts with it, or the guardrail's
-  "Agent Guidance" `MUST` items aren't satisfied, report it as a blocking finding.
-  If `block_on_binding: true` in the config, stop and ask the user to resolve each
-  blocking finding before the calling command's result is treated as final.
-- **`advisory`**: report it as a flagged note. Never block on these.
+  "Agent Guidance" `MUST` items aren't satisfied, classify it as a blocking finding.
+- **`advisory`**: classify it as a flagged note. Never block on these.
+
+Only after every matched guardrail has been classified: if one or more
+`binding` guardrails ended up blocked and `block_on_binding: true` in the
+config, pause **once**, listing every unresolved blocking finding together,
+and ask the user to resolve them before the run's overall result is treated
+as final. This never undoes the evaluation that already happened — every
+other guardrail (binding-and-passed, or advisory) keeps its finding and gets
+recorded in Step 6 regardless of how the blocking ones are resolved.
+
+If the user accepts a blocking finding as a known risk for now (rather than
+actually resolving it — e.g. "it's a demo, move ahead"), record it in Step 6
+still as `status: "blocked"` (don't relabel it `"passed"` — it genuinely
+isn't resolved), but say so explicitly in that entry's `finding` text (e.g.
+"Not implemented; user accepted this as a known risk for the demo on
+<date>, not a resolution.") so the record stays honest about what actually
+happened.
 
 ## Step 6 — Record evidence
 
@@ -124,6 +191,17 @@ context.
 slug `001-cgm-companion-app`) — never a human-readable title or a slug derived from the
 feature's name. Tooling that reads this evidence (e.g. a visual journey view) keys off
 that same file, so a different slug here means the evidence silently never gets found.
+
+**If `.specify/feature.json` does not exist** — no active Speckit feature (e.g.
+this is a direct invocation against code that wasn't built through the
+specify/plan/tasks/implement flow) — use the literal slug `project` instead.
+The Journey extension already treats any evidence-folder name that isn't a
+real feature slug as *project-level* evidence and renders it on the Architect
+view's "Constitution (project-level)" panel regardless of whether a feature
+exists, so this is not a workaround — it's the same path project-level
+constitution-phase evidence already uses. Apply the guardrails against the
+current state of the project/code in the workspace rather than a specific
+Speckit artifact in this case.
 
 Append one entry per matched guardrail to
 `<evidence_dir>/<feature-or-project-slug>/guardrails-applied.md` (create the file with
@@ -136,11 +214,16 @@ Also write/update a machine-readable sidecar at the same path with a `.json`
 extension — `<evidence_dir>/<feature-or-project-slug>/guardrails-applied.json` — a
 JSON array, one object per matched guardrail, same information as the markdown
 entry: `{"id", "title", "phase", "binding_tier", "applicability_tags", "finding",
-"status": "passed"|"flagged"|"blocked", "timestamp"}`. Replace the whole array each
-run with the current set of matched guardrails for this phase+slug (don't append
-duplicates across runs for the same phase). This is what a visual tooling surface
-reads instead of parsing the prose file — keep both in sync, but the JSON file is
-the one that must stay strictly valid (no trailing commas, no comments).
+"status": "passed"|"flagged"|"blocked", "timestamp"}`. For each phase this run
+actually checked (Step 2's resolved phase set), replace every existing entry
+whose `phase` matches one of those with this run's result for that phase —
+leave entries for any *other* phase (recorded by an earlier run) untouched.
+A single-phase hook-triggered run therefore only ever touches its own phase's
+entries; a multi-phase manual sweep touches all of theirs at once, in the same
+write. Never append a duplicate of a guardrail whose phase was just
+re-checked. This is what a visual tooling surface reads instead of parsing
+the prose file — keep both in sync, but the JSON file is the one that must
+stay strictly valid (no trailing commas, no comments).
 
 **`finding` must say something specific to this feature, this run — never a
 restatement of the guardrail's own `summary`.** "SaMD risk category must be
@@ -181,7 +264,7 @@ than not.
 ## Step 6a — Emit the design plan graph (`after_plan` hook only)
 
 Only when the hook event that fired this command is **`after_plan`**, and only when
-Step 5 did **not** leave this run blocked on an unresolved binding guardrail (if
+Step 5 did **not** classify any `development`-phase binding guardrail as blocked (if
 `plan.md` is a blocked-gate stub rather than a real plan, there is no real design to
 graph yet — skip this step entirely and don't write anything).
 
@@ -235,9 +318,9 @@ rather than emitting a thin or fabricated one.
 
 ## Step 6b — Record test verification status (`review` phase only)
 
-Only when the resolved phase (Step 2) is **`review`** — whether that came from
-an `after_implement` hook or from a manual/direct invocation that defaulted
-to `review`. Write
+Only when `review` is one of the phases resolved in Step 2 — whether that
+came from an `after_implement` hook or from a manual/direct invocation
+(single-phase or full-sweep) that included `review`. Write
 `<evidence_dir>/<feature-or-project-slug>/test-results.json` (same slug rule as
 Step 6) — a JSON array, one entry per Acceptance Scenario found in `spec.md`:
 
@@ -283,32 +366,49 @@ Acceptance Scenarios, skip with a one-line note and write nothing.
 
 ## Step 7 — Report to the user
 
-Summarize in this shape, then continue (or stop, per Step 5):
+Every matched guardrail across every phase in scope has already been
+evaluated and recorded by this point (Steps 5-6) — this step only reports
+what was found; it never re-triggers evaluation or skips anything already
+done. Summarize in this shape, grouping by phase when more than one was
+checked:
 
 ```
-## Compliance guardrails checked — <phase> phase[ (defaulted, manual run)], vertical: <vertical>
+## Compliance guardrails checked — <phase> phase[, <phase>, ...][ (full sweep, manual run)], vertical: <vertical>
 
-**Binding** (must resolve before continuing):
+### <phase> phase
+**Binding** (must resolve):
 - [GR-XXX-001] <title> — <one-line finding>
 
 **Advisory** (flagged, not blocking):
 - [GR-XXX-002] <title> — <one-line finding>
 
+### <next phase> phase
+...
+
 Evidence recorded: <evidence_dir>/<slug>/guardrails-applied.md
 ```
 
-The `(defaulted, manual run)` suffix in the header is literal text to include
-only when Step 2 defaulted the phase to `review` for a direct invocation —
-omit it entirely for a hook-triggered or explicitly-argued phase.
+For a single-phase run, drop the `### <phase> phase` subheadings and report
+flat, same as before. The `(full sweep, manual run)` suffix is literal text
+to include only when Step 2 checked every enabled phase by default (no
+explicit phase named) — omit it entirely for a hook-triggered or
+explicitly-argued phase.
 
-If nothing matched, say so in one line and continue — do not pad the output with
-irrelevant guardrails.
+If any blocking findings are still unresolved (Step 5), say so plainly in the
+same report rather than as a separate interruption — the user can resolve or
+accept them after seeing everything else that was checked, not before.
+
+If nothing matched in any phase, say so in one line and continue — do not pad
+the output with irrelevant guardrails.
 
 ## Graceful degradation
 
-- No config file → skip silently (see Step 1).
+- No config file, hook-triggered → skip silently (see Step 1).
+- No config file, direct invocation → bootstrap one instead of skipping (see Step 1).
 - `harness_path` missing → auto-fetch it from `harness_repo_url` (see Step 1); only if
   that also fails do we warn once and skip, never failing the calling command.
+- No `.specify/feature.json` (no active feature) on a direct invocation → use the
+  `project` slug for evidence (see Step 6), not a skip.
 - Harness `registry/guardrail-index.yaml` missing or unparsable even after a
   successful auto-fetch → warn once with the parse error, skip the check, never fail
   the calling command.
