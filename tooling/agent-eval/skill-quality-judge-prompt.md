@@ -1,5 +1,12 @@
 # Skill Quality Judgment (LLM-judge layer)
 
+**The installable, self-contained version of this is
+`tooling/skill-quality-judge/SKILL.md`** — drop that into any project's
+`.claude/skills/` (or let the AI-DLC Journey extension auto-install it) and
+invoke it as `/skill-quality-judge` instead of following this doc by hand.
+This file remains the design/rationale reference the skill's own rubric is
+copied from; keep both in sync if the rubric changes.
+
 A third tier alongside `judge-prompt.md` (judges agent *process*) and the
 skill-evals scorer (judges whether a skill *triggers* correctly): this one
 judges a skill's own **writing quality** — is `SKILL.md` itself well

@@ -107,9 +107,12 @@ it into Claude's chat themselves. Categories default from the skill id
 unless the skill's own frontmatter sets `metadata.category`.
 
 **Bundled skills, installed automatically.** This extension ships its own
-skills under `resources/skills/` (currently just `code-context-builder`, a
-self-contained source knowledge-graph builder — no harness checkout needed)
-and installs each one into the opened workspace's `.claude/skills/<id>/` on
+skills under `resources/skills/` — `code-context-builder` (a self-contained
+source knowledge-graph builder) and `skill-quality-judge` (scores every
+installed skill against the 8-tip rubric behind the Eval > Skills tab and
+writes `skill-quality.json` for it — the actual thing that populates that
+tab, invoked as `/skill-quality-judge`). Neither needs a harness checkout.
+Each installs into the opened workspace's `.claude/skills/<id>/` on
 activation if it isn't there yet, so it shows up in the Skills view (and as
 `/<id>` in Claude Code's own chat) without a manual copy step. It only ever
 installs if missing, or updates if the bundled `SKILL.md`'s own
