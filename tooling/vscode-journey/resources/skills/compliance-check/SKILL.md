@@ -1,12 +1,12 @@
 ---
 name: compliance-check
-description: Load only the AI-DLC harness guardrails relevant to the current vertical and lifecycle phase, and surface binding/advisory findings. Use after generating or implementing code to check it against applicable guardrails, or whenever asked to check/audit this project's compliance guardrails.
+description: Load only the AI-DLC harness guardrails relevant to the current vertical and lifecycle phase(s), run any deterministic script checks a guardrail declares, and surface binding/advisory findings. Use after generating or implementing code to check it against applicable guardrails, or whenever asked to check/audit this project's compliance guardrails. Works with or without Spec Kit, and with any agent, not just Claude Code.
 argument-hint: "Optional: which phase(s) to check (constitution|development|review) — defaults to a full sweep of every enabled phase when invoked directly rather than by a Speckit hook"
-compatibility: Requires spec-kit project structure with .specify/ directory
+compatibility: Any project, agent, or IDE that can read this file and run shell commands (node required for Step 4a's deterministic checks). Spec Kit's .specify/ structure is used when present, but not required.
 metadata:
   author: ai-dlc-harness
   source: ai-dlc-compliance:commands/speckit.ai-dlc-compliance.check.md
-  version: 0.4.0
+  version: 0.5.0
   category: "Speckit Lifecycle"
 user-invocable: true
 disable-model-invocation: false
@@ -17,10 +17,13 @@ disable-model-invocation: false
 This command is invoked as a hook before/after core Spec Kit commands — and can
 also be invoked directly, by name, at any other time (e.g. right after writing
 or generating code, to check it against applicable guardrails before
-committing). It loads guardrails from the AI-DLC compliance harness — never
-the whole harness, only the handful of entries that match this project's
-vertical and the current lifecycle phase — and tells the user/agent what
-applies before they continue.
+committing), by any agent that can read this file and run shell commands —
+nothing here requires Claude Code or Spec Kit specifically. It loads
+guardrails from the AI-DLC compliance harness — never the whole harness, only
+the handful of entries that match this project's vertical and the current
+lifecycle phase(s) — applies both the agent's own reading and, where a
+guardrail has one, a deterministic script check (Step 4a), and tells the
+user/agent what applies before they continue.
 
 ## Step 1 — Load config, bootstrap or auto-fetch what's missing, never silently skip a direct request
 
@@ -154,6 +157,63 @@ Open only the `path` values of entries that survived Step 3 — typically 1-4 fi
 never the whole vertical. This is the only point where full guardrail prose enters
 context.
 
+## Step 4a — Run deterministic checks
+
+Some guardrails declare `automated_checks` in their index entry — ids of
+scripts under `<harness_path>/checks/<guardrail-id>/` that mechanically
+re-verify part of that guardrail against the actual code, independent of your
+own reading of it (e.g. a regex scan for hardcoded secrets, a scan for a
+missing audit-log call). These scripts came along automatically with the
+harness checkout Step 1 resolved or auto-fetched — nothing extra to install,
+and this works identically whether Claude Code, Devin, or any other agent is
+the one running this skill, and whether or not Speckit is involved, since it's
+a plain `node` invocation against the harness checkout and the project's own
+files.
+
+Run this step whenever `review` is one of the phases in scope for this run
+(Step 2) — real application code only reliably exists by the time `review` is
+being checked, whether that's because an `after_implement` hook fired, or
+because a direct/manual invocation (single-phase or full-sweep) included
+`review`. Skip it entirely for a run that never touches `review`.
+
+For each guardrail matched in Step 3 that lists a non-empty
+`automated_checks`, run:
+
+```
+node <harness_path>/tooling/compliance-checks/run-checks.js --harness <harness_path> --project <project_root> --guardrails <comma-separated matched guardrail ids with automated_checks>
+```
+
+`<project_root>` is the actual application code root the checks need to scan
+— the workspace root for a single-root project, or run it once per root in a
+split layout (e.g. once for `backend/`, once for `frontend/`) when a check
+targets code that only lives under one of them. One invocation covers every
+guardrail id you pass, so batch all matched, check-bearing ids from Step 3
+into one call rather than one call per guardrail.
+
+Parse the JSON array `run-checks.js` prints (one entry per guardrail id, each
+with a `checks` array). A check's `result` is first-class evidence, not a hint
+to mention in passing:
+
+- **`"fail"`**: treat this exactly as you would a binding violation found by
+  your own reading — feed it into Step 5's binding_tier handling. A binding
+  guardrail with a failing automated check is **always** blocking, regardless
+  of how the surrounding code otherwise reads to you; the entire point of a
+  deterministic check is that it is not subject to your interpretation.
+- **`"error"`** (the script itself couldn't run — no Node available, a bug in
+  the check, a bad path): report as a flagged note alongside the raw
+  `message`, and fall back to your own judgment-based evaluation for this
+  guardrail's other clauses. Never silently drop the guardrail, and never
+  treat a broken check as a pass.
+- **`"pass"`**: folds into this guardrail's finding as corroborating evidence
+  (see Step 6's `verification`/`check_results` fields) — it does not by
+  itself clear every clause of a multi-part guardrail, only the specific
+  clause that check covers.
+
+This step never fails the calling command on its own — if `run-checks.js` or
+`node` genuinely cannot be invoked in this environment, warn once and
+continue with the agent-only evaluation that was already happening before
+this step existed.
+
 ## Step 5 — Apply binding_tier to every matched guardrail, then gate once
 
 **Evaluate every guardrail that survived Step 3 before acting on any of
@@ -166,6 +226,8 @@ first.
 - **`binding`**: treat as a hard constraint on the artifact being checked. If the
   constitution/plan/tasks/implementation conflicts with it, or the guardrail's
   "Agent Guidance" `MUST` items aren't satisfied, classify it as a blocking finding.
+  A failing automated check from Step 4a always counts as unsatisfied,
+  regardless of your own reading.
 - **`advisory`**: classify it as a flagged note. Never block on these.
 
 Only after every matched guardrail has been classified: if one or more
@@ -214,7 +276,8 @@ Also write/update a machine-readable sidecar at the same path with a `.json`
 extension — `<evidence_dir>/<feature-or-project-slug>/guardrails-applied.json` — a
 JSON array, one object per matched guardrail, same information as the markdown
 entry: `{"id", "title", "phase", "binding_tier", "applicability_tags", "finding",
-"status": "passed"|"flagged"|"blocked", "timestamp"}`. For each phase this run
+"status": "passed"|"flagged"|"blocked", "timestamp"}`, plus the optional
+`"verification"`/`"check_results"` fields described below. For each phase this run
 actually checked (Step 2's resolved phase set), replace every existing entry
 whose `phase` matches one of those with this run's result for that phase —
 leave entries for any *other* phase (recorded by an earlier run) untouched.
@@ -260,6 +323,29 @@ second click. Leave any of these as `[]` when the guardrail is feature-wide,
 the attribution isn't knowable yet, or there's genuinely no artifact beyond
 your own judgment to cite — an empty array is the honest answer far more often
 than not.
+
+Two more fields, populated only when Step 4a actually ran a check for this
+guardrail (omit both entirely otherwise — their absence is itself meaningful:
+"this guardrail has no deterministic backing, it's agent judgment only"):
+
+- `"verification"`: `"automated"` when this guardrail's `status` was set or
+  confirmed by an automated check's result this run, `"llm"` when it's your
+  own judgment alone (the default for every guardrail with no
+  `automated_checks`, or when Step 4a didn't run this pass). Never write
+  `"automated"` for a guardrail whose check genuinely didn't run this pass
+  (environment couldn't run `node`, `review` wasn't in scope, etc.) — that's
+  exactly the dishonest overclaim this field exists to prevent.
+- `"check_results"`: the array `run-checks.js` returned for this guardrail's
+  `id` this run, passed through as-is — `[{"check", "script", "result",
+  "message", "files"}, ...]`. This is what lets a reviewer (or the Journey
+  extension's own "checkable" badge) see *which specific* mechanical check
+  ran and what it found, not just that "some check" backs the status.
+
+When `verification` is `"automated"`, write `finding` from the check's own
+`message` rather than paraphrasing loosely — e.g. `"Automated check
+secret-scan: scanned 42 file(s); no hardcoded secret-shaped literal found."`
+A finding that quotes the check's actual output stays traceable back to it; a
+loose paraphrase can drift from what the script actually found.
 
 ## Step 6a — Emit the design plan graph (`after_plan` hook only)
 
@@ -418,3 +504,9 @@ the output with irrelevant guardrails.
 - No `test-results.json` yet (nothing has reached `after_implement`, or `spec.md`
   had no parseable Acceptance Scenarios) → a QA-facing view simply shows nothing
   to check yet, same as `guardrails-applied.json` being absent — never a failure.
+- `run-checks.js` or `node` itself can't be invoked (see Step 4a) → warn once,
+  fall back to agent-only judgment for those guardrails, never fail the
+  calling command. This degrades the same way regardless of which agent or
+  IDE is running this skill, or whether Speckit is present at all — Step 4a
+  is a plain `node` call against the harness checkout, nothing Speckit- or
+  Claude-Code-specific.
