@@ -467,6 +467,19 @@ footer#notes:empty { display: none; }
 }
 .skills-cat-chip:hover { border-color: var(--accent); }
 .skills-cat-chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.skills-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skills-refresh-btn {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--fg);
+  cursor: pointer;
+  font-family: inherit;
+}
+.skills-refresh-btn:hover { border-color: var(--accent); color: var(--accent); }
 .skills-note {
   font-size: 11px;
   color: var(--muted);

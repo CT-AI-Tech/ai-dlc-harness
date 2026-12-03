@@ -164,9 +164,13 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
           ? message.path
           : path.join(root, message.path);
         vscode.commands.executeCommand("vscode.open", vscode.Uri.file(abs));
-      } else if (message?.type === "ready") {
-        // webview finished its own setup; send the current payload once more
-        // in case it loaded after resolveWebviewView's initial HTML render.
+      } else if (message?.type === "ready" || message?.type === "refresh") {
+        // "ready": webview finished its own setup; send the current payload
+        // once more in case it loaded after resolveWebviewView's initial
+        // HTML render. "refresh": the user clicked an in-webview refresh
+        // button (e.g. on the Skills view, after manually adding a skill)
+        // to force an immediate re-scan rather than waiting on the file
+        // watcher, which can miss an externally-created folder on some setups.
         this.refresh();
       } else if (message?.type === "copySkill" && typeof message.name === "string") {
         // The only honest action available here: there is no documented API

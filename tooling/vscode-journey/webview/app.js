@@ -895,6 +895,21 @@
     const searchEl = document.getElementById("skills-search");
     searchEl.oninput = () => renderSkillsList(model);
 
+    // Lets someone who just dropped a new skill into .claude/skills/ force
+    // an immediate re-scan from right here, rather than hunting for the
+    // view's native toolbar refresh icon or waiting on the file watcher
+    // (which can miss an externally-created folder+file on some setups).
+    const refreshBtn = document.getElementById("skills-refresh-btn");
+    refreshBtn.onclick = () => {
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "⟳ Refreshing…";
+      vscodeApi.postMessage({ type: "refresh" });
+      setTimeout(() => {
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "⟳ Refresh";
+      }, 800);
+    };
+
     renderSkillsList(model);
   }
 

@@ -73,9 +73,12 @@
     <h2>Skills</h2>
     <div class="skills-toolbar">
       <input id="skills-search" type="search" placeholder="Search skills... (press / to focus)" aria-label="Search skills" />
-      <div id="skills-categories" class="skills-categories"></div>
+      <div class="skills-toolbar-row">
+        <div id="skills-categories" class="skills-categories"></div>
+        <button type="button" id="skills-refresh-btn" class="skills-refresh-btn" title="Re-scan .claude/skills/ on disk right now">⟳ Refresh</button>
+      </div>
     </div>
-    <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> — copy a skill's <code>/name</code> and paste it into Claude's own chat; this view can't invoke it for you (no extension can, today).</div>
+    <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> — copy a skill's <code>/name</code> and paste it into Claude's own chat; this view can't invoke it for you (no extension can, today). Just added a skill and don't see it? Click Refresh.</div>
     <div id="skills-empty" class="empty hidden"></div>
     <div id="skills-list"></div>
   </section>
