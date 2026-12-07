@@ -10,6 +10,7 @@
   <nav id="top-tabs" class="top-tabs" role="tablist" aria-label="AI-DLC Journey sections">
     <button type="button" class="top-tab-btn" data-tab="journey" role="tab">Journey</button>
     <button type="button" class="top-tab-btn" data-tab="skills" role="tab">Skills</button>
+    <button type="button" class="top-tab-btn" data-tab="checks" role="tab">Checks</button>
     <button type="button" class="top-tab-btn" data-tab="eval" role="tab">Eval</button>
   </nav>
 
@@ -81,6 +82,20 @@
     <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> — copy a skill's <code>/name</code> and paste it into Claude's own chat; this view can't invoke it for you (no extension can, today). Just added a skill and don't see it? Click Refresh.</div>
     <div id="skills-empty" class="empty hidden"></div>
     <div id="skills-list"></div>
+  </section>
+
+  <section id="checks-panel">
+    <div class="checks-header">
+      <div>
+        <h2>Automated Checks</h2>
+        <div id="checks-sub" class="sub"></div>
+      </div>
+      <div class="checks-actions">
+        <button type="button" id="checks-run-btn" class="checks-run-btn">⟳ Run now</button>
+      </div>
+    </div>
+    <div id="checks-empty" class="empty hidden"></div>
+    <div id="checks-list"></div>
   </section>
 
   <nav id="eval-tabs" class="eval-tabs-nav" role="tablist" aria-label="Eval view">

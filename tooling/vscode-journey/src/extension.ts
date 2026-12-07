@@ -1,7 +1,36 @@
 import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
-import { buildJourneyModel, installBundledSkillIfNeeded, JourneyModel } from "./dataSources";
+import {
+  buildJourneyModel,
+  installBundledSkillIfNeeded,
+  JourneyModel,
+  loadComplianceConfig,
+  runAutomatedChecks,
+  writeAutomatedChecksReport,
+  loadAutomatedChecksReport,
+  AutomatedChecksReport,
+} from "./dataSources";
+
+// Extensions a file-save might affect — broad and deliberately framework
+// agnostic, since "automated checks" runs regardless of what's in this repo.
+// Narrowed further at the watcher callback by directory, not extension.
+const SOURCE_FILE_GLOB = "**/*.{ts,tsx,js,jsx,mjs,cjs,py,java,cs,go,rb,php,rs,kt,kts,swift,c,cpp,h,hpp}";
+// Same convention checks/GR-ENG-SECRETS-001/secret-scan.js uses for its own
+// walk — a file under any of these never warrants a fresh automated-checks
+// run, since none of them hold application code these guardrails care about.
+const SOURCE_WATCH_EXCLUDE_SEGMENTS = [
+  "/node_modules/",
+  "/.git/",
+  "/.specify/",
+  "/.claude/",
+  "/dist/",
+  "/dist-test/",
+  "/out/",
+  "/coverage/",
+  "/.angular/",
+  "/var/",
+];
 
 // Skills this extension ships with and installs into a workspace's own
 // .claude/skills/ on activation, so they're available as /<id> without a
@@ -104,6 +133,32 @@ export function activate(context: vscode.ExtensionContext) {
     watcher.onDidDelete(scheduleRefresh);
     context.subscriptions.push(watcher);
   }
+
+  // Automated Checks: the non-LLM-driven tier. A source-file edit is the
+  // deterministic event — no agent has to remember to invoke anything, no
+  // Speckit hook has to fire, no tokens are spent. Debounced longer than the
+  // evidence-file watcher above (checks actually shell out to scripts, not
+  // just re-read JSON) so a burst of saves doesn't spawn overlapping runs.
+  let checksDebounceTimer: NodeJS.Timeout | undefined;
+  const scheduleAutomatedChecks = (uri: vscode.Uri) => {
+    const normalized = uri.fsPath.replace(/\\/g, "/");
+    if (SOURCE_WATCH_EXCLUDE_SEGMENTS.some((seg) => normalized.includes(seg))) return;
+    if (checksDebounceTimer) clearTimeout(checksDebounceTimer);
+    checksDebounceTimer = setTimeout(() => provider.runAutomatedChecksNow("file-watch"), 2500);
+  };
+  const sourceWatcher = vscode.workspace.createFileSystemWatcher(SOURCE_FILE_GLOB);
+  sourceWatcher.onDidChange(scheduleAutomatedChecks);
+  sourceWatcher.onDidCreate(scheduleAutomatedChecks);
+  sourceWatcher.onDidDelete(scheduleAutomatedChecks);
+  context.subscriptions.push(sourceWatcher);
+
+  // One run shortly after the project opens, so the tab already has
+  // something to show before anyone edits a file — only if compliance is
+  // already configured; an unconfigured project gets the "Configure" empty
+  // state instead of a silent no-op.
+  if (workspaceRoot) {
+    setTimeout(() => provider.runAutomatedChecksNow("activation"), 1500);
+  }
 }
 
 /**
@@ -117,11 +172,28 @@ export function activate(context: vscode.ExtensionContext) {
  * threading a parallel "give me everything" code path through dataSources.ts)
  * keeps every existing loader/filter function completely unchanged.
  */
+/**
+ * What the Automated Checks tab renders. Separate from JourneyModel/evidence
+ * on purpose — this tier is written by this extension's own watcher (and,
+ * later, a git hook or CI runner — see AutomatedChecksReport), never by an
+ * LLM skill, so it must never be confused with or overwrite
+ * guardrails-applied.json's LLM-judgment evidence.
+ */
+interface AutomatedChecksViewModel {
+  configured: boolean;
+  harnessPath: string | null;
+  vertical: string | null;
+  report: AutomatedChecksReport | null;
+  running: boolean;
+  notes: string[];
+}
+
 interface CombinedPayload {
   architect: JourneyModel | { notes: string[] };
   dev: JourneyModel | { notes: string[] };
   qa: JourneyModel | { notes: string[] };
   skills: JourneyModel | { notes: string[] };
+  automatedChecks: AutomatedChecksViewModel;
 }
 
 const MAIN_VIEW_ID = "aidlcJourney.mainView";
@@ -189,6 +261,10 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
             ? message.featureDirectory
             : null
         );
+      } else if (message?.type === "runAutomatedChecksNow") {
+        this.runAutomatedChecksNow("manual-run");
+      } else if (message?.type === "configureAutomatedChecks") {
+        this.configureAutomatedChecks();
       }
     });
 
@@ -213,7 +289,20 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     const root = this.activeWorkspaceRoot();
     if (!root) {
       const notes = { notes: ["Open a Speckit project folder to see its journey here."] };
-      return { architect: notes, dev: notes, qa: notes, skills: notes };
+      return {
+        architect: notes,
+        dev: notes,
+        qa: notes,
+        skills: notes,
+        automatedChecks: {
+          configured: false,
+          harnessPath: null,
+          vertical: null,
+          report: null,
+          running: false,
+          notes: ["Open a project folder to use Automated Checks."],
+        },
+      };
     }
     const featureOverride = this.featureSelector.get();
     return {
@@ -221,7 +310,130 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       dev: buildJourneyModel(root, featureOverride, "dev"),
       qa: buildJourneyModel(root, featureOverride, "qa"),
       skills: buildJourneyModel(root, featureOverride, "skills"),
+      automatedChecks: this.buildAutomatedChecksViewModel(root),
     };
+  }
+
+  private buildAutomatedChecksViewModel(root: string): AutomatedChecksViewModel {
+    const notes: string[] = [];
+    const compliance = loadComplianceConfig(root, notes);
+    if (!compliance) {
+      return {
+        configured: false,
+        harnessPath: null,
+        vertical: null,
+        report: null,
+        running: this.automatedChecksRunning,
+        notes: [
+          "No compliance-config.yml found — click Configure to set the harness path and vertical directly (no agent or Speckit extension needed).",
+        ],
+      };
+    }
+    const evidenceDir = compliance.evidence_dir || ".specify/compliance";
+    const report = loadAutomatedChecksReport(root, evidenceDir);
+    if (!report && !this.automatedChecksRunning) {
+      notes.push(
+        "No automated-checks.json yet — it runs automatically shortly after this project opens and again whenever a source file changes, or click Run now."
+      );
+    }
+    return {
+      configured: true,
+      harnessPath: compliance.harness_path,
+      vertical: compliance.vertical,
+      report,
+      running: this.automatedChecksRunning,
+      notes,
+    };
+  }
+
+  private automatedChecksRunning = false;
+
+  /** The one place this tier actually runs. Called on activation, on a
+   *  debounced source-file change, or on the webview's "Run now" click —
+   *  never by an LLM skill, never gated on Speckit being present at all. */
+  async runAutomatedChecksNow(triggeredBy: string) {
+    const root = this.activeWorkspaceRoot();
+    if (!root || this.automatedChecksRunning) return;
+    const notes: string[] = [];
+    const compliance = loadComplianceConfig(root, notes);
+    if (!compliance) return; // nothing configured yet — the empty state already points at Configure
+
+    this.automatedChecksRunning = true;
+    this.view?.webview.postMessage({ type: "automatedChecksRunning", running: true });
+    try {
+      const report = await runAutomatedChecks(root, compliance, ".", triggeredBy, notes);
+      if (report) {
+        writeAutomatedChecksReport(root, compliance.evidence_dir || ".specify/compliance", report);
+      }
+      notes.forEach((n) => this.output.appendLine(`[automated-checks] ${n}`));
+    } catch (err) {
+      this.output.appendLine(`[automated-checks] run failed: ${err}`);
+    } finally {
+      this.automatedChecksRunning = false;
+      this.refresh();
+    }
+  }
+
+  /** Bootstraps compliance-config.yml with nothing but native VS Code
+   *  prompts — no chat, no agent, no LLM call. Mirrors the shape
+   *  /compliance-check's own Step 1 bootstrap writes, so either path
+   *  produces a config the other recognizes identically. */
+  private async configureAutomatedChecks() {
+    const root = this.activeWorkspaceRoot();
+    if (!root) return;
+
+    const harnessPathInput = await vscode.window.showInputBox({
+      title: "AI-DLC harness location",
+      prompt: "Path to the ai-dlc-harness checkout (relative to this project, or absolute)",
+      value: "../ai-dlc-harness",
+    });
+    if (!harnessPathInput) return;
+
+    const resolved = path.isAbsolute(harnessPathInput) ? harnessPathInput : path.join(root, harnessPathInput);
+    let verticals: string[];
+    try {
+      verticals = fs
+        .readdirSync(path.join(resolved, "verticals"), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && e.name !== "_template")
+        .map((e) => e.name);
+    } catch {
+      vscode.window.showErrorMessage(
+        `Could not find verticals/ under ${resolved}. Clone the harness there first (or run /compliance-check once — it auto-fetches the harness via git, including when Speckit isn't installed).`
+      );
+      return;
+    }
+    if (verticals.length === 0) {
+      vscode.window.showErrorMessage(`No verticals found under ${resolved}/verticals.`);
+      return;
+    }
+
+    const vertical = await vscode.window.showQuickPick(verticals, {
+      title: "Which vertical applies to this project?",
+    });
+    if (!vertical) return;
+
+    const configDir = path.join(root, ".specify", "extensions", "ai-dlc-compliance");
+    fs.mkdirSync(configDir, { recursive: true });
+    const configYaml = [
+      "# Bootstrapped by the AI-DLC Journey extension's Automated Checks tab.",
+      "# No agent, Speckit extension, or LLM call was involved in writing this file.",
+      `harness_path: "${harnessPathInput.replace(/\\/g, "/")}"`,
+      `harness_repo_url: "https://github.com/CT-AI-Tech/ai-dlc-harness.git"`,
+      `vertical: "${vertical}"`,
+      "block_on_binding: true",
+      "enabled_phases:",
+      "  constitution: true",
+      "  development: true",
+      "  review: true",
+      'evidence_dir: ".specify/compliance"',
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(configDir, "compliance-config.yml"), configYaml);
+    vscode.window.setStatusBarMessage(
+      `[ai-dlc-compliance] wrote compliance-config.yml (vertical: ${vertical})`,
+      5000
+    );
+    this.runAutomatedChecksNow("manual-run");
   }
 
   private renderHtml(webview: vscode.Webview, payload: CombinedPayload): string {

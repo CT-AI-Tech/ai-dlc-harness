@@ -36,7 +36,22 @@
     notes: ["No model data was provided to this view."],
   };
 
-  const EMPTY_PAYLOAD = { architect: EMPTY_MODEL, dev: EMPTY_MODEL, qa: EMPTY_MODEL, skills: EMPTY_MODEL };
+  const EMPTY_AUTOMATED_CHECKS = {
+    configured: false,
+    harnessPath: null,
+    vertical: null,
+    report: null,
+    running: false,
+    notes: [],
+  };
+
+  const EMPTY_PAYLOAD = {
+    architect: EMPTY_MODEL,
+    dev: EMPTY_MODEL,
+    qa: EMPTY_MODEL,
+    skills: EMPTY_MODEL,
+    automatedChecks: EMPTY_AUTOMATED_CHECKS,
+  };
 
   // Which top-level tab (Journey/Skills/Eval) and, within Journey, which
   // persona sub-tab is active — both client-side-only UI state. The
@@ -58,6 +73,16 @@
     if (model.viewMode === "skills") {
       title.textContent = "AI-DLC Skills";
       sub.textContent = `${(model.skills || []).length} skill(s) found under .claude/skills/`;
+      links.innerHTML = "";
+      return;
+    }
+
+    if (activeTab === "checks") {
+      // Project-root-level, not feature-scoped — showing the active
+      // feature's title here would wrongly imply these checks are specific
+      // to it, when they're really whole-project/whole-root.
+      title.textContent = "AI-DLC Automated Checks";
+      sub.textContent = "Deterministic, non-LLM checks — triggered by file saves, not by an agent or a Speckit hook.";
       links.innerHTML = "";
       return;
     }
@@ -192,7 +217,7 @@
     const badge = document.getElementById("viewing-badge");
     const features = model.availableFeatures || [];
 
-    if (model.viewMode === "skills" || features.length === 0) {
+    if (model.viewMode === "skills" || activeTab === "checks" || features.length === 0) {
       sel.classList.add("hidden");
       badge.classList.add("hidden");
       return;
@@ -386,6 +411,75 @@
         <div class="dc-heading">⚙ Deterministic Checks <span class="dc-count">${checkResults.length}</span></div>
         ${items}
       </div>`;
+  }
+
+  // --- Automated Checks tab: the non-LLM-driven tier, triggered by file
+  // saves/activation (see extension.ts's runAutomatedChecksNow), never by an
+  // agent. Reuses deterministicChecksSectionHtml — same rendering as the
+  // "⚙ Deterministic Checks" block on a Journey guardrail card, since it's
+  // the exact same CheckResult shape, just not attached to any LLM evidence.
+  function checksCardHtml(g) {
+    const tier = g.binding_tier === "binding" ? "binding" : "advisory";
+    return `
+      <div class="g-card ${tier}">
+        <div class="g-row1">
+          <span class="g-id">${esc(g.id)}</span>
+          <span class="g-tier ${tier}">${esc(tier)}</span>
+        </div>
+        <span class="g-title" data-path="${esc(g.path)}">${esc(g.title)}</span>
+        ${deterministicChecksSectionHtml(g.checks)}
+      </div>`;
+  }
+
+  function renderChecksContent(ac) {
+    const listEl = document.getElementById("checks-list");
+    const emptyEl = document.getElementById("checks-empty");
+    const subEl = document.getElementById("checks-sub");
+    const runBtn = document.getElementById("checks-run-btn");
+
+    runBtn.disabled = !!ac.running;
+    runBtn.textContent = ac.running ? "⟳ Running…" : "⟳ Run now";
+    runBtn.onclick = () => vscodeApi.postMessage({ type: "runAutomatedChecksNow" });
+
+    if (!ac.configured) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      subEl.textContent = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.innerHTML = `No compliance-config.yml found — nothing to run yet. <button type="button" id="checks-configure-btn" class="checks-configure-btn">Configure…</button>`;
+      const cfgBtn = document.getElementById("checks-configure-btn");
+      if (cfgBtn) cfgBtn.onclick = () => vscodeApi.postMessage({ type: "configureAutomatedChecks" });
+      return;
+    }
+
+    const report = ac.report;
+    if (!report) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      subEl.textContent = `vertical: ${ac.vertical}`;
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = ac.running
+        ? "Running the first pass now…"
+        : (ac.notes || [])[0] || "No automated-checks.json yet.";
+      return;
+    }
+
+    const when = new Date(report.generated_at);
+    const whenText = isNaN(when.getTime()) ? report.generated_at : when.toLocaleString();
+    subEl.textContent = `vertical: ${report.vertical} · last run: ${whenText} (${report.triggered_by}) · root: ${report.project_root}`;
+
+    if (report.guardrails.length === 0) {
+      listEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.textContent = `No guardrails with automated checks matched vertical "${report.vertical}".`;
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    listEl.classList.remove("hidden");
+    listEl.innerHTML = report.guardrails.map(checksCardHtml).join("");
+    wireGuardrailTitleClicks(listEl, ac.harnessPath);
   }
 
   // Shared by the Architect rail, Dev view's groupings, and QA's "Review
@@ -1063,6 +1157,8 @@
       }
     } else if (activeTab === "skills") {
       renderSkillsContent(payload.skills);
+    } else if (activeTab === "checks") {
+      renderChecksContent(payload.automatedChecks);
     } else if (activeTab === "eval") {
       renderEvalTabs();
       document.body.dataset.evaltab = evalSubTab;
@@ -1075,13 +1171,22 @@
         renderAgentProcess(model);
       }
     }
-    renderNotes(model);
+    // Checks' notes describe automated-checks state (configured/running/
+    // last-run), not the persona model's own — using `model.notes` here
+    // would show e.g. "no active feature" underneath a project-level tab
+    // that was never feature-scoped to begin with.
+    renderNotes(activeTab === "checks" ? payload.automatedChecks : model);
   }
 
   window.addEventListener("message", (event) => {
     const msg = event.data;
     if (msg && msg.type === "model" && msg.payload) {
       renderAll(msg.payload);
+    } else if (msg && msg.type === "automatedChecksRunning") {
+      // Instant feedback while the (possibly multi-second) run is in
+      // flight, ahead of the full payload refresh that lands when it's done.
+      lastPayload = { ...lastPayload, automatedChecks: { ...lastPayload.automatedChecks, running: !!msg.running } };
+      if (activeTab === "checks") renderChecksContent(lastPayload.automatedChecks);
     }
   });
 

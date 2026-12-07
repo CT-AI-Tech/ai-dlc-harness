@@ -13,6 +13,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
+import { execFile } from "child_process";
 
 export interface FeaturePointer {
   feature_directory: string;
@@ -1095,4 +1096,164 @@ export function buildJourneyModel(
     scorecard,
     notes,
   };
+}
+
+/**
+ * Automated Checks — the non-LLM-driven tier. Runs
+ * `tooling/compliance-checks/run-checks.js` (the exact same script
+ * `/compliance-check`'s Step 4a invokes) directly from the extension host,
+ * on a file-save/activation trigger rather than waiting for a hook, a
+ * Speckit phase, or anyone remembering to ask an agent. Zero tokens, zero
+ * model involvement — this is pure mechanical re-verification, and the
+ * whole reason it exists as a separate tier from Journey/Eval's
+ * LLM-judgment guardrail evidence, which this never writes to or reads from.
+ */
+export interface AutomatedCheckGuardrail {
+  id: string;
+  title: string;
+  binding_tier: string;
+  /** Harness-relative path to the guardrail's own definition file — same
+   *  field GuardrailIndexEntry carries, kept here so the webview can open it
+   *  on click without needing the full index back. */
+  path: string;
+  checks: CheckResult[];
+}
+
+export interface AutomatedChecksReport {
+  schema_version: string;
+  generated_at: string;
+  /** "activation" | "file-watch" | "manual-run" | "git-hook" | "ci" | string —
+   *  open-ended on purpose: a future git-hook/CI runner can write this same
+   *  file with its own trigger name and this view renders it identically. */
+  triggered_by: string;
+  project_root: string;
+  vertical: string;
+  guardrails: AutomatedCheckGuardrail[];
+}
+
+/** Guardrails that can be mechanically re-verified at all, for this vertical —
+ *  independent of lifecycle phase, since a secret scan or a boundary check
+ *  doesn't stop applying just because no one is "in" a particular phase. */
+export function filterAutomatedCheckGuardrails(
+  index: GuardrailIndexEntry[],
+  vertical: string
+): GuardrailIndexEntry[] {
+  return index.filter(
+    (g) =>
+      (g.vertical === vertical || g.vertical === "cross-cutting") &&
+      Array.isArray(g.automated_checks) &&
+      g.automated_checks.length > 0
+  );
+}
+
+function execFileAsync(
+  cmd: string,
+  args: string[],
+  timeoutMs: number
+): Promise<{ stdout: string; failed: boolean }> {
+  return new Promise((resolve) => {
+    execFile(
+      cmd,
+      args,
+      { encoding: "utf8", timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 },
+      (err, stdout) => {
+        // run-checks.js exits non-zero whenever any check failed/errored —
+        // that's expected, informative output, not a broken invocation. Only
+        // the complete absence of parseable stdout means the call itself
+        // didn't work (bad path, no node, etc.).
+        resolve({ stdout: stdout || "", failed: !stdout && !!err });
+      }
+    );
+  });
+}
+
+/**
+ * Runs every automated check matching this project's vertical, against one
+ * project root, by shelling out to the harness's own `run-checks.js` — never
+ * re-implementing its per-script invocation contract here. Returns `null`
+ * (with a note, never a throw) when the harness/runner isn't resolvable yet,
+ * or nothing matched — both honest, common, non-error states.
+ */
+export async function runAutomatedChecks(
+  workspaceRoot: string,
+  compliance: ComplianceConfig,
+  projectRoot: string,
+  triggeredBy: string,
+  notes: string[] = []
+): Promise<AutomatedChecksReport | null> {
+  const harnessPathResolved = resolveHarnessPath(workspaceRoot, compliance.harness_path);
+  const runnerScript = path.join(harnessPathResolved, "tooling", "compliance-checks", "run-checks.js");
+  if (!fs.existsSync(runnerScript)) {
+    notes.push(
+      `Automated-checks runner not found at ${runnerScript} — the harness checkout isn't fetched yet (run /compliance-check once to auto-fetch it, or clone it by hand).`
+    );
+    return null;
+  }
+
+  const index = loadGuardrailIndex(harnessPathResolved, notes);
+  const matched = filterAutomatedCheckGuardrails(index, compliance.vertical);
+  if (matched.length === 0) {
+    notes.push(
+      `No guardrails with automated_checks matched vertical "${compliance.vertical}" — nothing for this tier to run yet.`
+    );
+    return null;
+  }
+
+  const projectAbs = path.resolve(workspaceRoot, projectRoot);
+  const ids = matched.map((g) => g.id).join(",");
+  const { stdout, failed } = await execFileAsync(
+    process.execPath,
+    [runnerScript, "--harness", harnessPathResolved, "--project", projectAbs, "--guardrails", ids],
+    60000
+  );
+  if (failed) {
+    notes.push("run-checks.js could not be invoked (no stdout at all) — skipping this automated-checks pass.");
+    return null;
+  }
+
+  let parsed: Array<{ id: string; checks: CheckResult[] }>;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    notes.push("run-checks.js produced unparsable output — skipping this automated-checks pass.");
+    return null;
+  }
+
+  const checksById = new Map(parsed.map((p) => [p.id, p.checks]));
+  const guardrails: AutomatedCheckGuardrail[] = matched.map((g) => ({
+    id: g.id,
+    title: g.title,
+    binding_tier: g.binding_tier,
+    path: g.path,
+    checks: checksById.get(g.id) || [],
+  }));
+
+  return {
+    schema_version: "1.0",
+    generated_at: new Date().toISOString(),
+    triggered_by: triggeredBy,
+    project_root: projectRoot,
+    vertical: compliance.vertical,
+    guardrails,
+  };
+}
+
+export function writeAutomatedChecksReport(
+  workspaceRoot: string,
+  evidenceDir: string,
+  report: AutomatedChecksReport
+): void {
+  const dir = path.join(workspaceRoot, evidenceDir);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "automated-checks.json"), JSON.stringify(report, null, 2));
+}
+
+/** Loads whatever automated-checks.json was last written — by this
+ *  extension's own watcher today, or by a git hook/CI runner tomorrow, since
+ *  they'd all write the same shape (see AutomatedChecksReport). */
+export function loadAutomatedChecksReport(
+  workspaceRoot: string,
+  evidenceDir: string
+): AutomatedChecksReport | null {
+  return readJsonSafe<AutomatedChecksReport>(path.join(workspaceRoot, evidenceDir, "automated-checks.json"));
 }

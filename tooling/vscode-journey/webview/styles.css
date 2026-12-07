@@ -183,6 +183,7 @@ header h1 { font-size: 16px; margin: 0; }
 body:not([data-tab="journey"]) #main,
 body:not([data-tab="journey"]) .persona-tabs { display: none; }
 body:not([data-tab="skills"]) #skills-panel { display: none; }
+body:not([data-tab="checks"]) #checks-panel { display: none; }
 body:not([data-tab="eval"]) #eval-tabs,
 body:not([data-tab="eval"]) #agent-process-panel,
 body:not([data-tab="eval"]) #skill-quality-panel { display: none; }
@@ -524,6 +525,28 @@ footer#notes:empty { display: none; }
   font-family: inherit;
 }
 .skill-copy-btn:hover { background: var(--accent); color: #fff; }
+
+/* --- automated checks tab: the non-LLM, event-triggered tier — same g-card/
+   dc-section visuals as a Journey guardrail card's "Deterministic Checks"
+   block, just not attached to any LLM-written evidence. --- */
+#checks-panel { padding: 16px 20px; }
+.checks-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.checks-header h2 { margin-bottom: 4px; }
+.checks-actions { flex-shrink: 0; }
+.checks-run-btn, .checks-configure-btn {
+  font-size: 11.5px;
+  padding: 4px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-family: inherit;
+}
+.checks-run-btn:hover, .checks-configure-btn:hover { background: var(--accent); color: #fff; }
+.checks-run-btn:disabled { opacity: 0.6; cursor: default; }
+.checks-configure-btn { margin-left: 6px; }
+#checks-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
 
 /* --- agent process panel: deterministic tool-call/token metrics mined from
    the Claude Code transcript by tooling/agent-eval — process/efficiency, not

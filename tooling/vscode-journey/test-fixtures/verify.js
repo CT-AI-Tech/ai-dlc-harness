@@ -2,7 +2,15 @@
 // Run from tooling/vscode-journey/: node test-fixtures/verify.js
 const fs = require("fs");
 const path = require("path");
-const { buildJourneyModel, installBundledSkillIfNeeded } = require("../out/dataSources");
+const {
+  buildJourneyModel,
+  installBundledSkillIfNeeded,
+  loadGuardrailIndex,
+  filterAutomatedCheckGuardrails,
+  runAutomatedChecks,
+  writeAutomatedChecksReport,
+  loadAutomatedChecksReport,
+} = require("../out/dataSources");
 
 const projectRoot = path.join(__dirname, "sample-project");
 const model = buildJourneyModel(projectRoot);
@@ -372,3 +380,77 @@ assert(r5 === "bundle-missing", `a missing bundle source must report "bundle-mis
 
 fs.rmSync(scratchRoot, { recursive: true, force: true });
 console.log("\nAll bundled-skill auto-install assertions passed.");
+
+console.log("\n--- automated checks (the non-LLM, event-triggered tier) ---");
+const fixtureHarness = path.join(projectRoot, "harness");
+const fixtureIndex = loadGuardrailIndex(fixtureHarness, []);
+const matched = filterAutomatedCheckGuardrails(fixtureIndex, "medical-devices");
+console.log("filterAutomatedCheckGuardrails matched:", matched.map((g) => g.id));
+assert(
+  JSON.stringify(matched.map((g) => g.id).sort()) ===
+    JSON.stringify(["GR-ENG-SECRETS-001", "GR-MD-SDLC-001"]),
+  "medical-devices vertical must match GR-MD-SDLC-001 (own vertical) and GR-ENG-SECRETS-001 (cross-cutting), both carrying automated_checks"
+);
+assert(
+  !matched.some((g) => g.id === "GR-MD-CYBER-001" || g.id === "GR-MD-UX-004"),
+  "a guardrail with no automated_checks must never be returned by filterAutomatedCheckGuardrails, even if vertical/cross-cutting matches"
+);
+
+const fixtureCompliance = {
+  harness_path: "harness",
+  vertical: "medical-devices",
+  evidence_dir: ".specify/compliance",
+};
+
+(async () => {
+  console.log("\n--- runAutomatedChecks: graceful degradation (no run-checks.js at this harness_path) ---");
+  const missingNotes = [];
+  const missingReport = await runAutomatedChecks(
+    projectRoot,
+    { ...fixtureCompliance, harness_path: "no-such-harness" },
+    ".",
+    "test",
+    missingNotes
+  );
+  assert(missingReport === null, "runAutomatedChecks must return null when run-checks.js can't be found, never throw");
+  assert(
+    missingNotes.some((n) => n.includes("Automated-checks runner not found")),
+    "a missing runner must produce a human-readable note"
+  );
+  console.log("degradation note:", missingNotes[0]);
+
+  console.log("\n--- runAutomatedChecks: real round-trip against the fixture's stub run-checks.js ---");
+  const runNotes = [];
+  const report = await runAutomatedChecks(projectRoot, fixtureCompliance, ".", "manual-run", runNotes);
+  assert(!!report, "runAutomatedChecks must return a report when the runner exists and guardrails matched");
+  assert(report.vertical === "medical-devices", "report.vertical must round-trip from the compliance config");
+  assert(report.triggered_by === "manual-run", "report.triggered_by must round-trip the caller's trigger name");
+  assert(report.guardrails.length === 2, "expected 2 guardrails with automated_checks for medical-devices (GR-MD-SDLC-001, GR-ENG-SECRETS-001)");
+
+  const sdlcCheck = report.guardrails.find((g) => g.id === "GR-MD-SDLC-001");
+  assert(!!sdlcCheck, "GR-MD-SDLC-001 must be present in the report");
+  assert(sdlcCheck.path === "verticals/medical-devices/development/software-lifecycle-iec62304.md", "each report guardrail must carry its own index path, for click-to-open");
+  assert(sdlcCheck.checks[0]?.result === "pass", "the fixture stub's pass result for GR-MD-SDLC-001 must round-trip");
+
+  const secretsCheck = report.guardrails.find((g) => g.id === "GR-ENG-SECRETS-001");
+  assert(!!secretsCheck, "GR-ENG-SECRETS-001 must be present in the report");
+  assert(secretsCheck.checks[0]?.result === "fail", "the fixture stub's fail result for GR-ENG-SECRETS-001 must round-trip");
+  assert(secretsCheck.checks[0]?.files?.includes("src/config/secrets.ts"), "a failing check's files list must round-trip");
+
+  console.log("\n--- writeAutomatedChecksReport / loadAutomatedChecksReport round-trip ---");
+  const scratchEvidenceRoot = path.join(__dirname, "automated-checks-scratch");
+  fs.rmSync(scratchEvidenceRoot, { recursive: true, force: true });
+  fs.mkdirSync(scratchEvidenceRoot, { recursive: true });
+  writeAutomatedChecksReport(scratchEvidenceRoot, ".specify/compliance", report);
+  const reloaded = loadAutomatedChecksReport(scratchEvidenceRoot, ".specify/compliance");
+  assert(!!reloaded, "a just-written automated-checks.json must load back, not report null");
+  assert(JSON.stringify(reloaded) === JSON.stringify(report), "the reloaded report must be byte-for-byte identical to what was written");
+  const noReport = loadAutomatedChecksReport(scratchEvidenceRoot, ".specify/compliance-nonexistent");
+  assert(noReport === null, "loadAutomatedChecksReport must return null, not throw, when no file exists yet");
+  fs.rmSync(scratchEvidenceRoot, { recursive: true, force: true });
+
+  console.log("\nAll automated-checks assertions passed.");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

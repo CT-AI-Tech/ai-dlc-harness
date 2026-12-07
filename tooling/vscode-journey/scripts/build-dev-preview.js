@@ -10,7 +10,7 @@
 // calls a real vscode API.
 const path = require("path");
 const fs = require("fs");
-const { buildJourneyModel } = require("../out/dataSources");
+const { buildJourneyModel, loadComplianceConfig, loadAutomatedChecksReport } = require("../out/dataSources");
 
 const projectRoot = path.resolve(
   __dirname,
@@ -26,11 +26,34 @@ const template = fs.readFileSync(
   "utf8"
 );
 
+// Static snapshot only — this script never shells out to run-checks.js (no
+// live "Run now"/file-watch loop outside the real extension host), it just
+// shows whatever automated-checks.json is already on disk, same as the
+// extension does before its own first run completes.
+function buildAutomatedChecksViewModel(root) {
+  const notes = [];
+  const compliance = loadComplianceConfig(root, notes);
+  if (!compliance) {
+    return { configured: false, harnessPath: null, vertical: null, report: null, running: false, notes };
+  }
+  const evidenceDir = compliance.evidence_dir || ".specify/compliance";
+  const report = loadAutomatedChecksReport(root, evidenceDir);
+  return {
+    configured: true,
+    harnessPath: compliance.harness_path,
+    vertical: compliance.vertical,
+    report,
+    running: false,
+    notes,
+  };
+}
+
 const payload = {
   architect: buildJourneyModel(projectRoot, null, "architect"),
   dev: buildJourneyModel(projectRoot, null, "dev"),
   qa: buildJourneyModel(projectRoot, null, "qa"),
   skills: buildJourneyModel(projectRoot, null, "skills"),
+  automatedChecks: buildAutomatedChecksViewModel(projectRoot),
 };
 
 const html = template

@@ -2,7 +2,7 @@
   "name": "aidlc-journey",
   "displayName": "AI-DLC Journey",
   "description": "Journey/Skills/Eval tabs for a Speckit project using the AI-DLC compliance harness — guardrails, design plan, test verification, skills catalog, and agent-process metrics, live and always current.",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "publisher": "ct-ai-tech",
   "license": "UNLICENSED",
   "private": true,
