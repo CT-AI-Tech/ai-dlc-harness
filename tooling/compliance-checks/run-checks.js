@@ -43,6 +43,29 @@ function parseArgs(argv) {
   return args;
 }
 
+/**
+ * Parses a check script's own stdout contract — one JSON line (possibly with
+ * other, ignorable lines before it, hence taking the last non-blank line):
+ * {"result":"pass"|"fail"|"error","message":"...","files":[...]}. Returns
+ * null, never throws, when the text isn't valid JSON or has no usable
+ * `result` field at all (the "script produced nothing readable" case, a
+ * genuine invocation failure, not a check result).
+ */
+function parseCheckOutput(output) {
+  try {
+    const lastLine = output.trim().split("\n").filter(Boolean).pop() || "";
+    if (!lastLine) return null;
+    const parsed = JSON.parse(lastLine);
+    return {
+      result: parsed.result === "pass" || parsed.result === "fail" ? parsed.result : "error",
+      message: parsed.message || "",
+      files: Array.isArray(parsed.files) ? parsed.files : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
 const args = parseArgs(process.argv.slice(2));
 if (!args.harness || !args.project || !args.guardrails) {
   process.stderr.write(
@@ -90,16 +113,36 @@ for (const id of guardrailIds) {
         // not hang the whole gate — fail it instead of blocking forever.
         timeout: 30000,
       });
-      const lastLine = output.trim().split("\n").filter(Boolean).pop() || "{}";
-      const parsed = JSON.parse(lastLine);
-      result = parsed.result === "pass" || parsed.result === "fail" ? parsed.result : "error";
-      message = parsed.message || "";
-      resultFiles = Array.isArray(parsed.files) ? parsed.files : [];
+      const parsed = parseCheckOutput(output);
+      if (parsed) {
+        result = parsed.result;
+        message = parsed.message;
+        resultFiles = parsed.files;
+      } else {
+        result = "error";
+        message = "check script exited 0 but printed no parseable JSON result";
+      }
     } catch (err) {
-      result = "error";
-      const stdout = err.stdout ? err.stdout.toString() : "";
-      const stderr = err.stderr ? err.stderr.toString() : err.message || "";
-      message = `check script failed to run: ${(stderr || stdout).slice(0, 500)}`;
+      // execFileSync THROWS on any non-zero exit — and every check script
+      // here deliberately exits non-zero (1 for "fail", 2 for "error") to
+      // stay a drop-in CI gate on its own exit code. That means a script
+      // reporting a perfectly legitimate "fail" (e.g. it found a real
+      // violation) lands here too, with its real, well-formed JSON result
+      // sitting on err.stdout — parse that first, the same way a zero-exit
+      // run is parsed, before concluding this was a genuine invocation
+      // failure (couldn't spawn, crashed with no output, timed out, etc).
+      const stdoutText = err.stdout ? err.stdout.toString() : "";
+      const parsed = stdoutText ? parseCheckOutput(stdoutText) : null;
+      if (parsed) {
+        result = parsed.result;
+        message = parsed.message;
+        resultFiles = parsed.files;
+      } else {
+        result = "error";
+        const stderrText = err.stderr ? err.stderr.toString() : "";
+        const detail = stderrText || stdoutText || err.message || "";
+        message = `check script failed to run: ${detail.slice(0, 500)}`;
+      }
     }
     if (result !== "pass") anyFailOrError = true;
     checks.push({ check: checkId, script: relScript, result, message, files: resultFiles });
