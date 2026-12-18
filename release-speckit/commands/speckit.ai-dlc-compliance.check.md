@@ -351,6 +351,39 @@ particular line isn't just your own reading of the code.
 If nothing matched, say so in one line and continue — do not pad the output with
 irrelevant guardrails.
 
+## Step 7a — Optional: offer to track findings in Jira/Confluence/Bitbucket
+
+Only applies when this session has Jira, Confluence, or Bitbucket tools
+available — an MCP connection to Atlassian's hosted connector (look for tool
+names referencing Jira, Confluence, or Bitbucket among what's available to
+you this session). If none of those tools are available — the common case —
+skip this step entirely, silently. This is optional connectivity layered on
+top of the evidence files Step 6 already wrote, never a substitute for them.
+
+When those tools ARE available, after reporting in Step 7, ask the user once
+whether they'd like this run's results tracked externally. **Never create or
+post anything in Jira/Confluence/Bitbucket without the user's explicit
+go-ahead this run** — having the tools available is not itself permission,
+and this must never become automatic just because it's possible. Offer only
+what's actually relevant to what Steps 5-6 found:
+
+- **Unresolved blocking findings** → offer to file one Jira issue per
+  unresolved blocking finding (summary: the guardrail id + title; description:
+  the finding text recorded in Step 6, plus the guardrail's own source path).
+  Ask which project/issue type to file under if that isn't obvious from an
+  existing linked issue — never guess a project key.
+- **This run's evidence** → offer to post a summary (the same content as
+  Step 7's report) as a comment on the Bitbucket pull request this
+  `after_implement` run belongs to, if one is open, or to a Confluence page
+  the user names.
+- If the user declines, or there's nothing worth offering (no blocking
+  findings, no notable evidence), say so in one line and move on — don't ask
+  again later in the same run.
+
+Whatever was actually created (issue keys, page/comment URLs) belongs in Step
+7's own report as part of the same evidence trail — not as an untracked side
+effect the user has to go find later.
+
 ## Graceful degradation
 
 - No config file → skip silently (see Step 1).
@@ -362,6 +395,10 @@ irrelevant guardrails.
 - This command only ever blocks on a `binding` finding when
   `block_on_binding: true` — it never fails the calling command for its own
   infrastructure problems.
+- No Jira/Confluence/Bitbucket MCP tools available this session (see Step 7a)
+  → skip that step silently. It's additive connectivity on top of the
+  evidence files this command already writes regardless, never a dependency
+  of this command's core behavior.
 - No `test-results.json` yet (nothing has reached `after_implement`, or `spec.md`
   had no parseable Acceptance Scenarios) → a QA-facing view simply shows nothing
   to check yet, same as `guardrails-applied.json` being absent — never a failure.

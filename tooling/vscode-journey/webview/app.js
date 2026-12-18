@@ -71,8 +71,15 @@
     const viewLabel = { architect: "Architect View", dev: "Dev / Lead View", qa: "QA View", skills: "Skills" }[model.viewMode] || "Architect View";
 
     if (model.viewMode === "skills") {
+      const skillsFound = model.skills || [];
+      // Roots actually represented, derived from each skill's own path
+      // rather than a hardcoded list — stays correct as more agent
+      // conventions are added without touching this line.
+      const rootsFound = [...new Set(skillsFound.map((s) => s.path.split("/").slice(0, 2).join("/") + "/"))];
       title.textContent = "AI-DLC Skills";
-      sub.textContent = `${(model.skills || []).length} skill(s) found under .claude/skills/`;
+      sub.textContent = rootsFound.length
+        ? `${skillsFound.length} skill(s) found under ${rootsFound.join(", ")}`
+        : "No skills found yet";
       links.innerHTML = "";
       return;
     }
@@ -458,9 +465,10 @@
       listEl.innerHTML = "";
       subEl.textContent = `vertical: ${ac.vertical}`;
       emptyEl.classList.remove("hidden");
-      emptyEl.textContent = ac.running
-        ? "Running the first pass now…"
-        : (ac.notes || [])[0] || "No automated-checks.json yet.";
+      // Deliberately generic here — the specific reason (runner not found,
+      // nothing matched this vertical, parse failure, ...) shows once, in the
+      // footer notes below, not duplicated here too.
+      emptyEl.textContent = ac.running ? "Running the first pass now…" : "No automated-checks.json yet.";
       return;
     }
 
@@ -903,7 +911,10 @@
     return `
       <div class="skill-card">
         <div class="skill-row1">
-          <span class="skill-name" data-path="${esc(s.path)}">${esc(s.name)}</span>
+          <span class="skill-name-group">
+            <span class="skill-name" data-path="${esc(s.path)}">${esc(s.name)}</span>
+            <span class="chip skill-source" title="Found under ${esc(s.path.split("/").slice(0, 2).join("/"))}/">${esc(s.source)}</span>
+          </span>
           <span class="skill-slash">/${esc(s.name)}</span>
         </div>
         <div class="skill-desc">${esc(s.description || "(no description in frontmatter)")}</div>
@@ -925,7 +936,7 @@
       listEl.classList.add("hidden");
       listEl.innerHTML = "";
       emptyEl.classList.remove("hidden");
-      emptyEl.textContent = "No skills found under .claude/skills/ in this workspace yet.";
+      emptyEl.textContent = "No skills found under .claude/skills/ or .devin/skills/ in this workspace yet.";
       return;
     }
     emptyEl.classList.add("hidden");
@@ -1003,6 +1014,14 @@
         refreshBtn.textContent = "⟳ Refresh";
       }, 800);
     };
+
+    // One-time project setup, not a per-render action — just posts a message
+    // the extension host handles with native VS Code prompts (no webview
+    // state to manage here, same as copySkill's clipboard write above).
+    const connectBtn = document.getElementById("connect-atlassian-btn");
+    if (connectBtn) {
+      connectBtn.onclick = () => vscodeApi.postMessage({ type: "connectAtlassianMcp" });
+    }
 
     renderSkillsList(model);
   }

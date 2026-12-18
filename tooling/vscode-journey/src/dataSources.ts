@@ -12,8 +12,11 @@
  */
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "os";
+import * as https from "https";
 import * as yaml from "js-yaml";
 import { execFile } from "child_process";
+import AdmZip from "adm-zip";
 
 export interface FeaturePointer {
   feature_directory: string;
@@ -273,16 +276,19 @@ export const PHASES_BY_VIEW_MODE: Record<ViewMode, string[]> = {
 };
 
 /**
- * One Claude Code project-level skill, scanned from `.claude/skills/<id>/SKILL.md`
- * — the exact on-disk convention Claude Code itself reads (confirmed against
- * this project's own installed skills): a `---`-delimited YAML frontmatter
- * block, every field optional, `name` defaulting to the directory name.
- * Deliberately project-level only for v1 — not `~/.claude/skills/`, not
- * plugin-provided skills — since those aren't resolvable relative to a
- * workspace root the way everything else this extension reads is.
+ * One project-level skill, scanned from `<root>/<id>/SKILL.md` under any of
+ * SKILL_ROOTS below — the same on-disk convention Claude Code itself reads
+ * (confirmed against this project's own installed skills), which Devin's own
+ * `.devin/skills/` also happens to follow: a `---`-delimited YAML frontmatter
+ * block, every field optional, `name` defaulting to the directory name. This
+ * extension is deliberately agent-agnostic here — it reads whatever skill
+ * folders a project actually has, not just Claude Code's. Still
+ * project-level only for v1 — not a user-home directory, not plugin-provided
+ * skills — since those aren't resolvable relative to a workspace root the
+ * way everything else this extension reads is.
  */
 export interface SkillSummary {
-  /** Directory name under .claude/skills/ — what Claude Code actually
+  /** Directory name under its skills root — what the owning agent actually
    *  invokes as /<id> if `name` isn't set or doesn't match the dir name. */
   id: string;
   name: string;
@@ -295,7 +301,24 @@ export interface SkillSummary {
    *  own default) when absent. false means it's a model-invoked-only skill,
    *  not something a person types `/name` for. */
   userInvocable: boolean;
+  /** Which agent's skill folder this was found under (e.g. "Claude Code",
+   *  "Devin") — see SKILL_ROOTS. The same id can legitimately exist under two
+   *  roots as two distinct skills; this is how the UI tells them apart
+   *  instead of silently merging or dropping one. */
+  source: string;
 }
+
+/**
+ * Skill-folder conventions this extension understands. Each is just a
+ * `<dir>/<id>/SKILL.md` layout with the same frontmatter shape — adding
+ * support for another agent that follows this convention is one line here,
+ * not a new parser. Order only affects display grouping, never which
+ * entries get dropped.
+ */
+const SKILL_ROOTS: Array<{ dir: string; source: string }> = [
+  { dir: ".claude/skills", source: "Claude Code" },
+  { dir: ".devin/skills", source: "Devin" },
+];
 
 /**
  * One per-skill scorecard, produced by an LLM-judge pass over a skill's
@@ -526,52 +549,61 @@ function deriveSkillCategory(id: string, frontmatter: Record<string, unknown>): 
 }
 
 /**
- * Scans .claude/skills directories for SKILL.md files — the project-level
- * skills Claude Code itself auto-discovers and exposes as /<name> in its own
- * chat, with no separate registration step (confirmed against Claude Code's
- * own docs). This extension cannot invoke or insert into Claude Code's chat
- * itself — there is no documented API for a third-party extension to do that
- * — so this view is a browsable catalog with copy-to-clipboard and open-file
- * actions, not a remote control for Claude's chat.
+ * Scans every known skill root (SKILL_ROOTS) for SKILL.md files — whichever
+ * agent's project-level skills happen to exist here, Claude Code's
+ * `.claude/skills/`, Devin's `.devin/skills/`, or both at once. This
+ * extension cannot invoke or insert into any agent's chat itself — there is
+ * no documented API for a third-party extension to do that for Claude Code,
+ * Devin, or anything else — so this view is a browsable catalog with
+ * copy-to-clipboard and open-file actions, not a remote control.
  */
 export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSummary[] {
-  const skillsDir = path.join(workspaceRoot, ".claude", "skills");
-  let dirNames: string[];
-  try {
-    dirNames = fs
-      .readdirSync(skillsDir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name);
-  } catch {
-    notes.push("No .claude/skills/ directory found in this workspace — nothing to list on the Skills view yet.");
-    return [];
-  }
-
   const skills: SkillSummary[] = [];
-  for (const id of dirNames) {
-    const skillPath = path.join(skillsDir, id, "SKILL.md");
-    let raw: string;
+  let anyRootFound = false;
+
+  for (const root of SKILL_ROOTS) {
+    const skillsDir = path.join(workspaceRoot, ...root.dir.split("/"));
+    let dirNames: string[];
     try {
-      raw = fs.readFileSync(skillPath, "utf8");
+      dirNames = fs
+        .readdirSync(skillsDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name);
     } catch {
-      continue; // a directory with no SKILL.md isn't a skill Claude Code would discover either
+      continue; // this agent's skills folder just isn't used in this project — not an error
     }
-    const frontmatter = parseFrontmatter(raw) || {};
-    const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : id;
-    skills.push({
-      id,
-      name,
-      description: typeof frontmatter.description === "string" ? frontmatter.description : "",
-      argumentHint: typeof frontmatter["argument-hint"] === "string" ? (frontmatter["argument-hint"] as string) : null,
-      category: deriveSkillCategory(id, frontmatter),
-      path: [".claude", "skills", id, "SKILL.md"].join("/"),
-      userInvocable: frontmatter["user-invocable"] !== false,
-    });
+    anyRootFound = true;
+
+    for (const id of dirNames) {
+      const skillPath = path.join(skillsDir, id, "SKILL.md");
+      let raw: string;
+      try {
+        raw = fs.readFileSync(skillPath, "utf8");
+      } catch {
+        continue; // a directory with no SKILL.md isn't a skill any agent would discover either
+      }
+      const frontmatter = parseFrontmatter(raw) || {};
+      const name = typeof frontmatter.name === "string" && frontmatter.name ? frontmatter.name : id;
+      skills.push({
+        id,
+        name,
+        description: typeof frontmatter.description === "string" ? frontmatter.description : "",
+        argumentHint: typeof frontmatter["argument-hint"] === "string" ? (frontmatter["argument-hint"] as string) : null,
+        category: deriveSkillCategory(id, frontmatter),
+        path: [...root.dir.split("/"), id, "SKILL.md"].join("/"),
+        userInvocable: frontmatter["user-invocable"] !== false,
+        source: root.source,
+      });
+    }
   }
 
-  skills.sort((a, b) => a.name.localeCompare(b.name));
-  if (skills.length === 0) {
-    notes.push("No skills found under .claude/skills/ — nothing to list on the Skills view yet.");
+  skills.sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source));
+  if (!anyRootFound) {
+    notes.push(
+      `No skills folder found (looked for ${SKILL_ROOTS.map((r) => r.dir + "/").join(", ")}) — nothing to list on the Skills view yet.`
+    );
+  } else if (skills.length === 0) {
+    notes.push("No skills found under any known skills folder — nothing to list on the Skills view yet.");
   }
   return skills;
 }
@@ -633,8 +665,12 @@ export type BundledSkillInstallResult = "installed" | "updated" | "unchanged" | 
 /**
  * Installs a skill the extension ships with (bundledSkillDir, e.g.
  * resources/skills/code-context-builder/) into this workspace's
- * .claude/skills/<skillId>/ -- so a person who installs the extension gets
- * the skill available as /<skillId> without a manual copy step.
+ * <skillsRootDir>/<skillId>/ -- so a person who installs the extension gets
+ * the skill available as /<skillId> without a manual copy step. Defaults to
+ * `.claude/skills` (Claude Code's own convention) when `skillsRootDir` is
+ * omitted; the caller passes a different root (e.g. `.devin/skills`) to
+ * install the same bundled skill for another agent that follows the same
+ * SKILL.md convention.
  *
  * Deliberately conservative about overwriting: installs only when nothing is
  * there yet, and updates an existing copy only when the bundled SKILL.md's
@@ -646,12 +682,13 @@ export type BundledSkillInstallResult = "installed" | "updated" | "unchanged" | 
 export function installBundledSkillIfNeeded(
   workspaceRoot: string,
   bundledSkillDir: string,
-  skillId: string
+  skillId: string,
+  skillsRootDir: string = ".claude/skills"
 ): BundledSkillInstallResult {
   const bundledSkillMd = path.join(bundledSkillDir, "SKILL.md");
   if (!fs.existsSync(bundledSkillMd)) return "bundle-missing";
 
-  const targetDir = path.join(workspaceRoot, ".claude", "skills", skillId);
+  const targetDir = path.join(workspaceRoot, ...skillsRootDir.split("/"), skillId);
   const targetSkillMd = path.join(targetDir, "SKILL.md");
 
   if (!fs.existsSync(targetSkillMd)) {
@@ -783,11 +820,179 @@ export function loadGuardrailIndex(
   );
   if (!idx || !Array.isArray(idx.guardrails)) {
     notes.push(
-      `No registry/guardrail-index.yaml found at ${harnessPathResolved} — the harness checkout may not be fetched yet (it auto-fetches on first compliance-check run, not on extension open).`
+      `No registry/guardrail-index.yaml found at ${harnessPathResolved} — the harness checkout may not be fetched yet (Automated Checks and /compliance-check both auto-fetch it on first use, if it isn't there already).`
     );
     return [];
   }
   return idx.guardrails;
+}
+
+export const DEFAULT_HARNESS_REPO_URL = "https://github.com/CT-AI-Tech/ai-dlc-harness.git";
+
+export type EnsureHarnessResult = "already-present" | "fetched-via-git" | "fetched-via-zip" | "fetch-failed";
+
+/** Runs a command purely for its exit code — true on success, false on any
+ *  spawn failure, non-zero exit, or timeout. Deliberately not `execFileAsync`
+ *  above: that one infers success from stdout content, which fits
+ *  run-checks.js's JSON-on-stdout contract but not git (which writes its own
+ *  progress to stderr and may print nothing to stdout even on success). */
+function runCommandOk(cmd: string, args: string[], timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err) => resolve(!err));
+  });
+}
+
+/** Downloads a URL to a local file, following at most one redirect (codeload
+ *  doesn't normally issue one for this URL shape, but GitHub infrastructure
+ *  sometimes does) — resolves false on any error rather than throwing, since
+ *  "the network didn't cooperate" is an expected, common outcome here. */
+function downloadToFile(url: string, destPath: string, timeoutMs: number, redirected = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    const file = fs.createWriteStream(destPath);
+    const cleanupAndResolve = (ok: boolean) => {
+      file.close(() => {
+        if (!ok) {
+          try {
+            fs.rmSync(destPath, { force: true });
+          } catch {
+            // best effort cleanup only
+          }
+        }
+        resolve(ok);
+      });
+    };
+    const req = https.get(url, { headers: { "User-Agent": "ai-dlc-journey-vscode-extension" } }, (res) => {
+      if (!redirected && res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        cleanupAndResolve(false);
+        downloadToFile(res.headers.location, destPath, timeoutMs, true).then(resolve);
+        return;
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        cleanupAndResolve(false);
+        return;
+      }
+      res.pipe(file);
+      file.on("finish", () => cleanupAndResolve(true));
+    });
+    req.on("error", () => cleanupAndResolve(false));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      cleanupAndResolve(false);
+    });
+  });
+}
+
+/** Rewrites a plain `https://github.com/<owner>/<repo>(.git)` URL to its
+ *  codeload zip-download form. Returns null for anything else (a private
+ *  host, an SSH URL, a non-github.com mirror) — those just can't use this
+ *  particular fallback, which is not an error in itself. */
+export function githubCodeloadZipUrl(repoUrl: string, branch: string): string | null {
+  const match = repoUrl.match(/^https:\/\/github\.com\/([^/]+)\/([^/.]+?)(?:\.git)?\/?$/i);
+  if (!match) return null;
+  const [, owner, repo] = match;
+  return `https://codeload.github.com/${owner}/${repo}/zip/refs/heads/${branch}`;
+}
+
+/** GitHub's codeload zip always wraps everything in one top-level
+ *  `<repo>-<branch>/` folder — unwraps that and moves the real contents into
+ *  `targetDir`. Extracts to a throwaway sibling directory first so a
+ *  half-finished move never leaves `targetDir` in a partially-populated
+ *  state that `fs.existsSync(.../guardrail-index.yaml)` would mistake for a
+ *  real, complete checkout. */
+function extractZipMoveContents(zipPath: string, targetDir: string): boolean {
+  const tmpExtractDir = `${targetDir}.extract-tmp-${Date.now()}`;
+  try {
+    const zip = new AdmZip(zipPath);
+    zip.extractAllTo(tmpExtractDir, true);
+    const topLevel = fs.readdirSync(tmpExtractDir, { withFileTypes: true }).filter((e) => e.isDirectory());
+    if (topLevel.length !== 1) return false;
+    const innerDir = path.join(tmpExtractDir, topLevel[0].name);
+    fs.mkdirSync(targetDir, { recursive: true });
+    for (const name of fs.readdirSync(innerDir)) {
+      fs.renameSync(path.join(innerDir, name), path.join(targetDir, name));
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(tmpExtractDir, { recursive: true, force: true });
+  }
+}
+
+function writeAutoFetchMarker(harnessPathResolved: string, repoUrl: string, method: "git" | "zip") {
+  try {
+    fs.writeFileSync(
+      path.join(harnessPathResolved, ".ai-dlc-harness-autofetched"),
+      `fetched_at: ${new Date().toISOString()}\nsource: ${repoUrl}\nmethod: ${method}\n`
+    );
+  } catch {
+    // best-effort marker only — never fail the actual fetch over this
+  }
+}
+
+/**
+ * Auto-fetches the harness from GitHub (or a configured fork/mirror) when
+ * `harnessPathResolved` doesn't already resolve to a real checkout — the
+ * exact same bootstrap the `/compliance-check` skill's own Step 1 performs,
+ * just runnable from the extension host directly, with no agent/LLM session
+ * involved at all. This is what lets deterministic checks work the moment
+ * someone installs this extension, before they've ever run a skill, cloned
+ * anything by hand, or even have a model subscription — the guardrail
+ * registry and the check scripts come from here, not from the local machine.
+ *
+ * Tries `git clone --depth 1` first; falls back to a plain HTTPS zip download
+ * from GitHub's codeload endpoint when git isn't installed or the clone
+ * fails (observed in practice: some sandboxed network setups reset
+ * github.com/raw.githubusercontent.com while still allowing
+ * codeload.github.com). Never touches a path that already looks like a real
+ * checkout — that might be a fork, a pinned commit, or a hand edit.
+ */
+export async function ensureHarnessCheckout(
+  harnessPathResolved: string,
+  harnessRepoUrl: string,
+  notes: string[] = []
+): Promise<EnsureHarnessResult> {
+  if (fs.existsSync(path.join(harnessPathResolved, "registry", "guardrail-index.yaml"))) {
+    return "already-present";
+  }
+  if (fs.existsSync(harnessPathResolved)) {
+    notes.push(
+      `${harnessPathResolved} already exists but has no registry/guardrail-index.yaml — not auto-fetching over an existing, non-empty path.`
+    );
+    return "fetch-failed";
+  }
+
+  const gitOk = await runCommandOk("git", ["clone", "--depth", "1", harnessRepoUrl, harnessPathResolved], 60000);
+  if (gitOk && fs.existsSync(path.join(harnessPathResolved, "registry", "guardrail-index.yaml"))) {
+    writeAutoFetchMarker(harnessPathResolved, harnessRepoUrl, "git");
+    notes.push(`Auto-fetched the harness to ${harnessPathResolved} from ${harnessRepoUrl} (git clone).`);
+    return "fetched-via-git";
+  }
+  fs.rmSync(harnessPathResolved, { recursive: true, force: true });
+
+  const zipUrl = githubCodeloadZipUrl(harnessRepoUrl, "main");
+  if (!zipUrl) {
+    notes.push(
+      `Could not auto-fetch the harness: git clone failed (or git isn't installed), and "${harnessRepoUrl}" isn't a plain github.com URL the zip fallback understands.`
+    );
+    return "fetch-failed";
+  }
+  const tmpZip = path.join(os.tmpdir(), `ai-dlc-harness-${Date.now()}.zip`);
+  const downloaded = await downloadToFile(zipUrl, tmpZip, 60000);
+  const extracted = downloaded && extractZipMoveContents(tmpZip, harnessPathResolved);
+  fs.rmSync(tmpZip, { force: true });
+  if (extracted && fs.existsSync(path.join(harnessPathResolved, "registry", "guardrail-index.yaml"))) {
+    writeAutoFetchMarker(harnessPathResolved, harnessRepoUrl, "zip");
+    notes.push(`Auto-fetched the harness to ${harnessPathResolved} from ${zipUrl} (zip fallback — git clone didn't work).`);
+    return "fetched-via-zip";
+  }
+  fs.rmSync(harnessPathResolved, { recursive: true, force: true });
+  notes.push(
+    `Could not auto-fetch the harness from ${harnessRepoUrl} (git clone and the zip fallback both failed) — check network access, or clone it to ${harnessPathResolved} by hand.`
+  );
+  return "fetch-failed";
 }
 
 /**
@@ -1184,8 +1389,11 @@ export async function runAutomatedChecks(
   const harnessPathResolved = resolveHarnessPath(workspaceRoot, compliance.harness_path);
   const runnerScript = path.join(harnessPathResolved, "tooling", "compliance-checks", "run-checks.js");
   if (!fs.existsSync(runnerScript)) {
+    await ensureHarnessCheckout(harnessPathResolved, compliance.harness_repo_url || DEFAULT_HARNESS_REPO_URL, notes);
+  }
+  if (!fs.existsSync(runnerScript)) {
     notes.push(
-      `Automated-checks runner not found at ${runnerScript} — the harness checkout isn't fetched yet (run /compliance-check once to auto-fetch it, or clone it by hand).`
+      `Automated-checks runner not found at ${runnerScript} — the harness couldn't be auto-fetched (see notes above) and wasn't found locally either.`
     );
     return null;
   }
@@ -1256,4 +1464,53 @@ export function loadAutomatedChecksReport(
   evidenceDir: string
 ): AutomatedChecksReport | null {
   return readJsonSafe<AutomatedChecksReport>(path.join(workspaceRoot, evidenceDir, "automated-checks.json"));
+}
+
+/**
+ * External-tool connectivity (Jira/Confluence/Bitbucket) — deliberately just
+ * project-level MCP config, not a credential store or an API client this
+ * extension maintains itself. Claude Code (or any other MCP-capable agent)
+ * is the actual MCP client; this only writes the `.mcp.json` entry so an
+ * agent running a skill in this project CAN reach those tools, the same way
+ * a human would via `claude mcp add --scope project`. Atlassian ships one
+ * official hosted MCP server covering Jira, Confluence, and Bitbucket Cloud
+ * together (OAuth 2.1, no token to collect from the user) — see
+ * https://www.atlassian.com/platform/remote-mcp-server.
+ */
+const ATLASSIAN_MCP_SERVER_NAME = "atlassian";
+const ATLASSIAN_MCP_URL = "https://mcp.atlassian.com/v1/mcp";
+
+export type McpConfigStatus = "added" | "already-configured" | "unparsable-existing-file";
+
+export interface McpConfigResult {
+  status: McpConfigStatus;
+  path: string;
+}
+
+/** Additive by design: never touches any other `mcpServers` entry a human or
+ *  another tool already configured, and never overwrites a `.mcp.json` it
+ *  can't parse (that file may be a deliberate, if broken, hand edit — not
+ *  this function's place to silently replace it). */
+export function ensureAtlassianMcpConfig(workspaceRoot: string): McpConfigResult {
+  const mcpPath = path.join(workspaceRoot, ".mcp.json");
+  let config: any = {};
+  if (fs.existsSync(mcpPath)) {
+    const raw = fs.readFileSync(mcpPath, "utf8");
+    try {
+      config = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return { status: "unparsable-existing-file", path: mcpPath };
+    }
+  }
+  if (!config || typeof config !== "object") config = {};
+  if (!config.mcpServers || typeof config.mcpServers !== "object") config.mcpServers = {};
+
+  const existing = config.mcpServers[ATLASSIAN_MCP_SERVER_NAME];
+  if (existing && existing.type === "http" && existing.url === ATLASSIAN_MCP_URL) {
+    return { status: "already-configured", path: mcpPath };
+  }
+
+  config.mcpServers[ATLASSIAN_MCP_SERVER_NAME] = { type: "http", url: ATLASSIAN_MCP_URL };
+  fs.writeFileSync(mcpPath, JSON.stringify(config, null, 2) + "\n");
+  return { status: "added", path: mcpPath };
 }

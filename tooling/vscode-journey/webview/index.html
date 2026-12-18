@@ -79,7 +79,8 @@
         <button type="button" id="skills-refresh-btn" class="skills-refresh-btn" title="Re-scan .claude/skills/ on disk right now">⟳ Refresh</button>
       </div>
     </div>
-    <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> — copy a skill's <code>/name</code> and paste it into Claude's own chat; this view can't invoke it for you (no extension can, today). Just added a skill and don't see it? Click Refresh.</div>
+    <div id="skills-note" class="skills-note">Project-level skills from <code>.claude/skills/</code> and <code>.devin/skills/</code> — copy a skill's <code>/name</code> and reference it in your agent's chat (Claude Code, Devin, or whichever one owns that skill folder); this view can't invoke it for you (no extension can, today). Just added a skill and don't see it? Click Refresh.</div>
+    <div id="skills-integrations" class="skills-note">Want a skill like <code>compliance-check</code> to file Jira tickets or post to Confluence/Bitbucket? <button type="button" id="connect-atlassian-btn" class="skills-refresh-btn">Connect Jira / Confluence / Bitbucket</button></div>
     <div id="skills-empty" class="empty hidden"></div>
     <div id="skills-list"></div>
   </section>

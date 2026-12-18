@@ -10,6 +10,9 @@ import {
   writeAutomatedChecksReport,
   loadAutomatedChecksReport,
   AutomatedChecksReport,
+  ensureAtlassianMcpConfig,
+  ensureHarnessCheckout,
+  DEFAULT_HARNESS_REPO_URL,
 } from "./dataSources";
 
 // Extensions a file-save might affect — broad and deliberately framework
@@ -32,11 +35,21 @@ const SOURCE_WATCH_EXCLUDE_SEGMENTS = [
   "/var/",
 ];
 
-// Skills this extension ships with and installs into a workspace's own
-// .claude/skills/ on activation, so they're available as /<id> without a
-// manual copy step. Add future bundled skills to this list — the install
-// logic itself (installBundledSkillIfNeeded) is already generic.
+// Skills this extension ships with and installs on activation, so they're
+// available as /<id> without a manual copy step. Add future bundled skills
+// to this list — the install logic itself (installBundledSkillIfNeeded) is
+// already generic.
 const BUNDLED_SKILLS = ["code-context-builder", "skill-quality-judge", "compliance-check"];
+
+// Where bundled skills get installed. `.claude/skills` is always installed
+// into — the long-standing default — and is the one root this extension will
+// create from nothing. `.devin/skills` is additive: only written to when
+// `detectDir` already exists, i.e. this already looks like a Devin project,
+// so a Claude-only project never gets an unsolicited `.devin/` folder.
+const SKILL_INSTALL_ROOTS: Array<{ dir: string; detectDir?: string }> = [
+  { dir: ".claude/skills" },
+  { dir: ".devin/skills", detectDir: ".devin" },
+];
 
 function installBundledSkills(
   workspaceRoot: string,
@@ -48,15 +61,18 @@ function installBundledSkills(
     .get<boolean>("installBundledSkills", true);
   if (!enabled) return;
 
-  for (const skillId of BUNDLED_SKILLS) {
-    const bundledDir = vscode.Uri.joinPath(extensionUri, "resources", "skills", skillId).fsPath;
-    const result = installBundledSkillIfNeeded(workspaceRoot, bundledDir, skillId);
-    if (result === "installed") {
-      output.appendLine(`[skills] installed bundled skill "${skillId}" into .claude/skills/${skillId}/`);
-    } else if (result === "updated") {
-      output.appendLine(`[skills] updated bundled skill "${skillId}" in .claude/skills/${skillId}/ to a newer version`);
-    } else if (result === "bundle-missing") {
-      output.appendLine(`[skills] WARNING: bundled skill "${skillId}" is missing from the extension package (${bundledDir})`);
+  for (const root of SKILL_INSTALL_ROOTS) {
+    if (root.detectDir && !fs.existsSync(path.join(workspaceRoot, root.detectDir))) continue;
+    for (const skillId of BUNDLED_SKILLS) {
+      const bundledDir = vscode.Uri.joinPath(extensionUri, "resources", "skills", skillId).fsPath;
+      const result = installBundledSkillIfNeeded(workspaceRoot, bundledDir, skillId, root.dir);
+      if (result === "installed") {
+        output.appendLine(`[skills] installed bundled skill "${skillId}" into ${root.dir}/${skillId}/`);
+      } else if (result === "updated") {
+        output.appendLine(`[skills] updated bundled skill "${skillId}" in ${root.dir}/${skillId}/ to a newer version`);
+      } else if (result === "bundle-missing") {
+        output.appendLine(`[skills] WARNING: bundled skill "${skillId}" is missing from the extension package (${bundledDir})`);
+      }
     }
   }
 }
@@ -102,7 +118,8 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(provider.viewId, provider),
-    vscode.commands.registerCommand("aidlcJourney.refresh", () => provider.refresh())
+    vscode.commands.registerCommand("aidlcJourney.refresh", () => provider.refresh()),
+    vscode.commands.registerCommand("aidlcJourney.connectAtlassian", () => provider.connectAtlassianMcp())
   );
 
   // Watch exactly the files a Speckit hook run (via the compliance-check
@@ -115,6 +132,7 @@ export function activate(context: vscode.ExtensionContext) {
     "**/.specify/compliance/**/agent-trace.json",
     "**/.specify/compliance/**/agent-judgment.json",
     "**/.claude/skills/**/SKILL.md",
+    "**/.devin/skills/**/SKILL.md",
     "**/specs/**/flight-plan.json",
     "**/specs/**/plan.md",
     "**/specs/**/tasks.md",
@@ -265,6 +283,8 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
         this.runAutomatedChecksNow("manual-run");
       } else if (message?.type === "configureAutomatedChecks") {
         this.configureAutomatedChecks();
+      } else if (message?.type === "connectAtlassianMcp") {
+        this.connectAtlassianMcp();
       }
     });
 
@@ -332,9 +352,18 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     const evidenceDir = compliance.evidence_dir || ".specify/compliance";
     const report = loadAutomatedChecksReport(root, evidenceDir);
     if (!report && !this.automatedChecksRunning) {
-      notes.push(
-        "No automated-checks.json yet — it runs automatically shortly after this project opens and again whenever a source file changes, or click Run now."
-      );
+      // A completed run that still produced no report always has a specific
+      // reason (runner not found, nothing matched, parse failure, ...) — show
+      // that instead of a generic "just wait" message once we actually have
+      // it. Only the true first-load-before-any-run state falls back to the
+      // generic placeholder.
+      if (this.lastAutomatedChecksRunNotes.length > 0) {
+        notes.push(...this.lastAutomatedChecksRunNotes);
+      } else if (!this.hasAttemptedAutomatedChecksRun) {
+        notes.push(
+          "No automated-checks.json yet — it runs automatically shortly after this project opens and again whenever a source file changes, or click Run now."
+        );
+      }
     }
     return {
       configured: true,
@@ -347,6 +376,18 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
   }
 
   private automatedChecksRunning = false;
+  /** Diagnostic notes from the most recent run attempt (e.g. "runner not
+   *  found at ...", "nothing matched vertical ..."), surfaced in
+   *  buildAutomatedChecksViewModel so "why is there no report" has a real,
+   *  specific answer in the UI instead of only the Output channel. Replaced
+   *  wholesale on every attempt, cleared to [] on a run that actually
+   *  produced a report. */
+  private lastAutomatedChecksRunNotes: string[] = [];
+  /** Distinguishes "never attempted a run yet" (generic placeholder is fine)
+   *  from "attempted and produced no report with no notes either" (shouldn't
+   *  happen in practice, but falls back to the placeholder rather than
+   *  showing nothing). */
+  private hasAttemptedAutomatedChecksRun = false;
 
   /** The one place this tier actually runs. Called on activation, on a
    *  debounced source-file change, or on the webview's "Run now" click —
@@ -366,9 +407,12 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
         writeAutomatedChecksReport(root, compliance.evidence_dir || ".specify/compliance", report);
       }
       notes.forEach((n) => this.output.appendLine(`[automated-checks] ${n}`));
+      this.lastAutomatedChecksRunNotes = report ? [] : notes;
     } catch (err) {
       this.output.appendLine(`[automated-checks] run failed: ${err}`);
+      this.lastAutomatedChecksRunNotes = [`The last automated-checks run failed unexpectedly: ${err}`];
     } finally {
+      this.hasAttemptedAutomatedChecksRun = true;
       this.automatedChecksRunning = false;
       this.refresh();
     }
@@ -390,17 +434,28 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     if (!harnessPathInput) return;
 
     const resolved = path.isAbsolute(harnessPathInput) ? harnessPathInput : path.join(root, harnessPathInput);
-    let verticals: string[];
-    try {
-      verticals = fs
+    const readVerticals = () =>
+      fs
         .readdirSync(path.join(resolved, "verticals"), { withFileTypes: true })
         .filter((e) => e.isDirectory() && e.name !== "_template")
         .map((e) => e.name);
+
+    let verticals: string[];
+    try {
+      verticals = readVerticals();
     } catch {
-      vscode.window.showErrorMessage(
-        `Could not find verticals/ under ${resolved}. Clone the harness there first (or run /compliance-check once — it auto-fetches the harness via git, including when Speckit isn't installed).`
-      );
-      return;
+      vscode.window.setStatusBarMessage(`[ai-dlc-compliance] harness not found at ${resolved} — fetching it from GitHub...`, 5000);
+      const fetchNotes: string[] = [];
+      await ensureHarnessCheckout(resolved, DEFAULT_HARNESS_REPO_URL, fetchNotes);
+      try {
+        verticals = readVerticals();
+      } catch {
+        vscode.window.showErrorMessage(
+          `Could not find or fetch the harness at ${resolved}. ${fetchNotes[fetchNotes.length - 1] || ""} ` +
+            `Check your network connection, or clone it there by hand.`
+        );
+        return;
+      }
     }
     if (verticals.length === 0) {
       vscode.window.showErrorMessage(`No verticals found under ${resolved}/verticals.`);
@@ -418,7 +473,7 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       "# Bootstrapped by the AI-DLC Journey extension's Automated Checks tab.",
       "# No agent, Speckit extension, or LLM call was involved in writing this file.",
       `harness_path: "${harnessPathInput.replace(/\\/g, "/")}"`,
-      `harness_repo_url: "https://github.com/CT-AI-Tech/ai-dlc-harness.git"`,
+      `harness_repo_url: "${DEFAULT_HARNESS_REPO_URL}"`,
       `vertical: "${vertical}"`,
       "block_on_binding: true",
       "enabled_phases:",
@@ -434,6 +489,37 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       5000
     );
     this.runAutomatedChecksNow("manual-run");
+  }
+
+  /** Project-level MCP config only — this extension never becomes an MCP
+   *  client or stores a Jira/Confluence/Bitbucket credential itself. It just
+   *  writes the one entry Claude Code (or any other MCP-capable agent) needs
+   *  to reach Atlassian's official hosted connector, the same file a human
+   *  would get from `claude mcp add --scope project`. Actually using those
+   *  tools (e.g. filing a Jira issue for a blocking guardrail finding) is a
+   *  skill's job, not this extension's — see compliance-check's own optional
+   *  step for that. */
+  async connectAtlassianMcp() {
+    const root = this.activeWorkspaceRoot();
+    if (!root) {
+      vscode.window.showWarningMessage("Open a project folder first.");
+      return;
+    }
+    const result = ensureAtlassianMcpConfig(root);
+    if (result.status === "added") {
+      vscode.window.showInformationMessage(
+        "Added the Atlassian MCP connector (Jira, Confluence, Bitbucket Cloud) to .mcp.json. " +
+          "Restart/reload Claude Code and approve the new project MCP server when prompted — " +
+          "you'll sign in via OAuth the first time a skill actually uses it."
+      );
+      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(result.path));
+    } else if (result.status === "already-configured") {
+      vscode.window.showInformationMessage("The Atlassian MCP connector is already configured in .mcp.json.");
+    } else {
+      vscode.window.showWarningMessage(
+        `.mcp.json exists but isn't valid JSON, so it was left untouched — fix it by hand, then try again. (${result.path})`
+      );
+    }
   }
 
   private renderHtml(webview: vscode.Webview, payload: CombinedPayload): string {

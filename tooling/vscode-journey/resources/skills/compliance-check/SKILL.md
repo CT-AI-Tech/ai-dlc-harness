@@ -1,13 +1,13 @@
 ---
 name: compliance-check
-description: Load only the AI-DLC harness guardrails relevant to the current vertical and lifecycle phase(s), run any deterministic script checks a guardrail declares, and surface binding/advisory findings. Use after generating or implementing code to check it against applicable guardrails, or whenever asked to check/audit this project's compliance guardrails. Works with or without Spec Kit, and with any agent, not just Claude Code.
+description: Load only the AI-DLC harness guardrails relevant to the current vertical and lifecycle phase(s), run any deterministic script checks a guardrail declares, and surface binding/advisory findings. Use after generating or implementing code to check it against applicable guardrails, or whenever asked to check/audit this project's compliance guardrails. Works with or without Spec Kit, and with any agent, not just Claude Code. If Jira/Confluence/Bitbucket MCP tools are connected, can optionally offer (with the user's explicit go-ahead each time) to file issues for blocking findings or post evidence externally.
 argument-hint: "Optional: which phase(s) to check (constitution|development|review) — defaults to a full sweep of every enabled phase when invoked directly rather than by a Speckit hook"
 compatibility: Any project, agent, or IDE that can read this file and run shell commands (node required for Step 4a's deterministic checks). Spec Kit's .specify/ structure is used when present, but not required.
 metadata:
   author: ai-dlc-harness
   source: ai-dlc-compliance:commands/speckit.ai-dlc-compliance.check.md
-  version: 0.5.0
-  category: "Speckit Lifecycle"
+  version: 0.7.0
+  category: "Harness Tools"
 user-invocable: true
 disable-model-invocation: false
 ---
@@ -487,6 +487,40 @@ accept them after seeing everything else that was checked, not before.
 If nothing matched in any phase, say so in one line and continue — do not pad
 the output with irrelevant guardrails.
 
+## Step 7a — Optional: offer to track findings in Jira/Confluence/Bitbucket
+
+Only applies when this session has Jira, Confluence, or Bitbucket tools
+available — an MCP connection to Atlassian's hosted connector (look for tool
+names referencing Jira, Confluence, or Bitbucket among what's available to
+you this session; the AI-DLC Journey extension's "Connect Jira / Confluence /
+Bitbucket" action is one way this gets wired up, but you don't need to know
+how it got there). If none of those tools are available — the common case —
+skip this step entirely, silently. This is optional connectivity layered on
+top of the evidence files Step 6 already wrote, never a substitute for them.
+
+When those tools ARE available, after reporting in Step 7, ask the user once
+whether they'd like this run's results tracked externally. **Never create or
+post anything in Jira/Confluence/Bitbucket without the user's explicit
+go-ahead this run** — having the tools available is not itself permission,
+and this must never become automatic just because it's possible. Offer only
+what's actually relevant to what Steps 5-6 found:
+
+- **Unresolved blocking findings** → offer to file one Jira issue per
+  unresolved blocking finding (summary: the guardrail id + title; description:
+  the finding text recorded in Step 6, plus the guardrail's own source path).
+  Ask which project/issue type to file under if that isn't obvious from an
+  existing linked issue — never guess a project key.
+- **This run's evidence** → offer to post a summary (the same content as
+  Step 7's report) as a comment on the Bitbucket pull request for this
+  branch/feature, if one is open, or to a Confluence page the user names.
+- If the user declines, or there's nothing worth offering (no blocking
+  findings, no notable evidence), say so in one line and move on — don't ask
+  again later in the same run.
+
+Whatever was actually created (issue keys, page/comment URLs) belongs in Step
+7's own report as part of the same evidence trail — not as an untracked side
+effect the user has to go find later.
+
 ## Graceful degradation
 
 - No config file, hook-triggered → skip silently (see Step 1).
@@ -510,3 +544,7 @@ the output with irrelevant guardrails.
   IDE is running this skill, or whether Speckit is present at all — Step 4a
   is a plain `node` call against the harness checkout, nothing Speckit- or
   Claude-Code-specific.
+- No Jira/Confluence/Bitbucket MCP tools available this session (see Step 7a)
+  → skip that step silently. It's additive connectivity on top of the
+  evidence files this skill already writes regardless, never a dependency of
+  this skill's core behavior.

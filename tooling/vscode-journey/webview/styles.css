@@ -503,8 +503,10 @@ footer#notes:empty { display: none; }
   margin-bottom: 8px;
 }
 .skill-row1 { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.skill-name-group { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
 .skill-name { font-weight: 600; cursor: pointer; }
 .skill-name:hover { color: var(--link); }
+.skill-source { background: var(--agent-process); color: #fff; }
 .skill-slash {
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 11px;

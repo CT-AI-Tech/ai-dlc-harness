@@ -10,6 +10,9 @@ const {
   runAutomatedChecks,
   writeAutomatedChecksReport,
   loadAutomatedChecksReport,
+  ensureAtlassianMcpConfig,
+  ensureHarnessCheckout,
+  githubCodeloadZipUrl,
 } = require("../out/dataSources");
 
 const projectRoot = path.join(__dirname, "sample-project");
@@ -283,7 +286,7 @@ assert(
 
 console.log("\nAll agent-judgment assertions passed.");
 
-console.log("\n--- skills view (.claude/skills/ catalog) ---");
+console.log("\n--- skills view (multi-root: .claude/skills/ + .devin/skills/) ---");
 // Skills loading is view-specific — same reasoning as flightPlan/testResults.
 // Must be empty on every non-skills view, never leak into their notes either.
 assert(model.skills.length === 0, "architect view must not load skills");
@@ -298,10 +301,13 @@ const skillsModel = buildJourneyModel(projectRoot, null, "skills");
 console.log("viewMode:", skillsModel.viewMode);
 console.log(
   "skills:",
-  skillsModel.skills.map((s) => `${s.name} [${s.category}]${s.userInvocable ? "" : " (model-only)"}`)
+  skillsModel.skills.map((s) => `${s.name} [${s.category}] <${s.source}>${s.userInvocable ? "" : " (model-only)"}`)
 );
 assert(skillsModel.viewMode === "skills", "viewMode must round-trip");
-assert(skillsModel.skills.length === 4, "expected 4 fixture skills (speckit-plan, code-context-builder, hidden-helper, no-frontmatter-skill)");
+assert(
+  skillsModel.skills.length === 5,
+  "expected 5 fixture skills: speckit-plan, code-context-builder, hidden-helper, no-frontmatter-skill (.claude/skills) + add-shell-route (.devin/skills)"
+);
 assert(skillsModel.flightPlan === null, "skills view must not load flightPlan");
 assert(skillsModel.guardrails.length === 0, "skills view must not load guardrails");
 assert(skillsModel.agentTrace === null, "skills view must not load agentTrace");
@@ -310,9 +316,15 @@ const speckitPlanSkill = skillsModel.skills.find((s) => s.id === "speckit-plan")
 assert(speckitPlanSkill.category === "Speckit Lifecycle", "a speckit-* id must default to the Speckit Lifecycle category");
 assert(speckitPlanSkill.argumentHint === "Planning context or constraints", "argument-hint must round-trip");
 assert(speckitPlanSkill.userInvocable === true, "user-invocable:true must round-trip");
+assert(speckitPlanSkill.source === "Claude Code", "a skill under .claude/skills/ must report source \"Claude Code\"");
 
 const ccbSkill = skillsModel.skills.find((s) => s.id === "code-context-builder");
 assert(ccbSkill.category === "Harness Tools", "an explicit metadata.category must override the id-prefix default");
+
+const devinSkill = skillsModel.skills.find((s) => s.id === "add-shell-route");
+assert(!!devinSkill, "a skill under .devin/skills/ must be discovered too, not just .claude/skills/");
+assert(devinSkill.source === "Devin", "a skill under .devin/skills/ must report source \"Devin\"");
+assert(devinSkill.path === ".devin/skills/add-shell-route/SKILL.md", "its path must reflect the root it was actually found under");
 
 const hiddenSkill = skillsModel.skills.find((s) => s.id === "hidden-helper");
 assert(hiddenSkill.userInvocable === false, "user-invocable:false must round-trip, not default to true");
@@ -378,6 +390,18 @@ assert(fs.readFileSync(installedSkillMd, "utf8").includes("customized body"), "t
 const r5 = installBundledSkillIfNeeded(scratchRoot, path.join(__dirname, "no-such-bundle"), "test-skill");
 assert(r5 === "bundle-missing", `a missing bundle source must report "bundle-missing", got "${r5}"`);
 
+// A custom skillsRootDir (e.g. ".devin/skills") must install there instead of
+// the default — same install/update/unchanged logic, just a different root,
+// so the same bundled skill can be installed for more than one agent.
+const devinInstalledSkillMd = path.join(scratchRoot, ".devin", "skills", "test-skill", "SKILL.md");
+const r6 = installBundledSkillIfNeeded(scratchRoot, bundledV1, "test-skill", ".devin/skills");
+assert(r6 === "installed", `installing into a custom root with nothing there yet must report "installed", got "${r6}"`);
+assert(fs.existsSync(devinInstalledSkillMd), "SKILL.md must be copied under the custom .devin/skills/ root, not .claude/skills/");
+assert(
+  fs.readFileSync(installedSkillMd, "utf8").includes("customized body"),
+  "installing into a different root must not touch the sibling .claude/skills/ install at all"
+);
+
 fs.rmSync(scratchRoot, { recursive: true, force: true });
 console.log("\nAll bundled-skill auto-install assertions passed.");
 
@@ -403,21 +427,29 @@ const fixtureCompliance = {
 };
 
 (async () => {
-  console.log("\n--- runAutomatedChecks: graceful degradation (no run-checks.js at this harness_path) ---");
+  console.log("\n--- runAutomatedChecks: graceful degradation (no run-checks.js, auto-fetch also fails) ---");
   const missingNotes = [];
+  // A deliberately invalid repo URL: not a real github.com URL, so the zip
+  // fallback can't even try, and `git clone` rejects it immediately without
+  // touching the network — keeps this test offline and deterministic while
+  // still exercising runAutomatedChecks' auto-fetch-then-give-up path.
   const missingReport = await runAutomatedChecks(
     projectRoot,
-    { ...fixtureCompliance, harness_path: "no-such-harness" },
+    { ...fixtureCompliance, harness_path: "no-such-harness", harness_repo_url: "not-a-valid-repo-url" },
     ".",
     "test",
     missingNotes
   );
   assert(missingReport === null, "runAutomatedChecks must return null when run-checks.js can't be found, never throw");
   assert(
+    !fs.existsSync(path.join(projectRoot, "no-such-harness")),
+    "a failed auto-fetch must leave no partial directory behind in the fixture"
+  );
+  assert(
     missingNotes.some((n) => n.includes("Automated-checks runner not found")),
     "a missing runner must produce a human-readable note"
   );
-  console.log("degradation note:", missingNotes[0]);
+  console.log("degradation note:", missingNotes[missingNotes.length - 1]);
 
   console.log("\n--- runAutomatedChecks: real round-trip against the fixture's stub run-checks.js ---");
   const runNotes = [];
@@ -450,6 +482,111 @@ const fixtureCompliance = {
   fs.rmSync(scratchEvidenceRoot, { recursive: true, force: true });
 
   console.log("\nAll automated-checks assertions passed.");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+
+console.log("\n--- ensureAtlassianMcpConfig (project-level MCP config, additive/idempotent) ---");
+const mcpScratchRoot = path.join(__dirname, "mcp-config-scratch");
+fs.rmSync(mcpScratchRoot, { recursive: true, force: true });
+fs.mkdirSync(mcpScratchRoot, { recursive: true });
+const mcpJsonPath = path.join(mcpScratchRoot, ".mcp.json");
+
+const firstRun = ensureAtlassianMcpConfig(mcpScratchRoot);
+assert(firstRun.status === "added", `first run with no .mcp.json must report "added", got "${firstRun.status}"`);
+const firstWritten = JSON.parse(fs.readFileSync(mcpJsonPath, "utf8"));
+assert(
+  firstWritten.mcpServers?.atlassian?.type === "http" &&
+    firstWritten.mcpServers.atlassian.url === "https://mcp.atlassian.com/v1/mcp",
+  "the written .mcp.json must contain the atlassian http server entry with the official hosted URL"
+);
+
+const secondRun = ensureAtlassianMcpConfig(mcpScratchRoot);
+assert(secondRun.status === "already-configured", `re-running once already configured must report "already-configured", got "${secondRun.status}"`);
+
+// A human/other tool's own MCP servers must never be clobbered — this must
+// be additive, not a blind overwrite.
+fs.writeFileSync(
+  mcpJsonPath,
+  JSON.stringify({ mcpServers: { "some-other-server": { type: "http", url: "https://example.com/mcp" } } }, null, 2)
+);
+const thirdRun = ensureAtlassianMcpConfig(mcpScratchRoot);
+assert(thirdRun.status === "added", `adding atlassian alongside an existing unrelated server must still report "added", got "${thirdRun.status}"`);
+const mergedWritten = JSON.parse(fs.readFileSync(mcpJsonPath, "utf8"));
+assert(!!mergedWritten.mcpServers["some-other-server"], "an existing, unrelated mcpServers entry must survive untouched");
+assert(!!mergedWritten.mcpServers.atlassian, "the atlassian entry must be added alongside it");
+
+// A broken/unparsable .mcp.json must never be silently replaced.
+fs.writeFileSync(mcpJsonPath, "{ this is not valid json");
+const brokenRun = ensureAtlassianMcpConfig(mcpScratchRoot);
+assert(brokenRun.status === "unparsable-existing-file", `an unparsable .mcp.json must report "unparsable-existing-file", got "${brokenRun.status}"`);
+assert(fs.readFileSync(mcpJsonPath, "utf8") === "{ this is not valid json", "an unparsable .mcp.json must be left completely untouched, never overwritten");
+
+fs.rmSync(mcpScratchRoot, { recursive: true, force: true });
+console.log("\nAll ensureAtlassianMcpConfig assertions passed.");
+
+console.log("\n--- githubCodeloadZipUrl (pure, offline) ---");
+assert(
+  githubCodeloadZipUrl("https://github.com/CT-AI-Tech/ai-dlc-harness.git", "main") ===
+    "https://codeload.github.com/CT-AI-Tech/ai-dlc-harness/zip/refs/heads/main",
+  "a plain github.com .git URL must rewrite to its codeload zip form"
+);
+assert(
+  githubCodeloadZipUrl("https://github.com/CT-AI-Tech/ai-dlc-harness", "main") ===
+    "https://codeload.github.com/CT-AI-Tech/ai-dlc-harness/zip/refs/heads/main",
+  "a plain github.com URL without .git must also rewrite correctly"
+);
+assert(
+  githubCodeloadZipUrl("git@github.com:CT-AI-Tech/ai-dlc-harness.git", "main") === null,
+  "a non-https (SSH) URL must return null, not a guessed codeload URL"
+);
+assert(
+  githubCodeloadZipUrl("https://gitlab.com/someone/somewhere.git", "main") === null,
+  "a non-github.com host must return null"
+);
+console.log("All githubCodeloadZipUrl assertions passed.");
+
+console.log("\n--- ensureHarnessCheckout (offline branches only — no real network call here) ---");
+(async () => {
+  const harnessScratchRoot = path.join(__dirname, "harness-checkout-scratch");
+  fs.rmSync(harnessScratchRoot, { recursive: true, force: true });
+
+  // Already a real checkout (has registry/guardrail-index.yaml) — must never be touched.
+  const alreadyPresentPath = path.join(harnessScratchRoot, "already-present");
+  fs.mkdirSync(path.join(alreadyPresentPath, "registry"), { recursive: true });
+  fs.writeFileSync(path.join(alreadyPresentPath, "registry", "guardrail-index.yaml"), "guardrails: []\n");
+  const alreadyPresentResult = await ensureHarnessCheckout(alreadyPresentPath, "https://github.com/example/example.git", []);
+  assert(
+    alreadyPresentResult === "already-present",
+    `a path with an existing guardrail-index.yaml must report "already-present", got "${alreadyPresentResult}"`
+  );
+  assert(
+    fs.readFileSync(path.join(alreadyPresentPath, "registry", "guardrail-index.yaml"), "utf8") === "guardrails: []\n",
+    "an already-present checkout must be left completely untouched"
+  );
+
+  // Path exists but isn't a real checkout — must never be auto-fetched over.
+  const incompletePath = path.join(harnessScratchRoot, "incomplete");
+  fs.mkdirSync(incompletePath, { recursive: true });
+  fs.writeFileSync(path.join(incompletePath, "some-other-file.txt"), "not a harness checkout\n");
+  const incompleteNotes = [];
+  const incompleteResult = await ensureHarnessCheckout(incompletePath, "https://github.com/example/example.git", incompleteNotes);
+  assert(
+    incompleteResult === "fetch-failed",
+    `a path that exists but has no guardrail-index.yaml must report "fetch-failed", got "${incompleteResult}"`
+  );
+  assert(
+    fs.existsSync(path.join(incompletePath, "some-other-file.txt")),
+    "an existing-but-incomplete path must be left untouched, never wiped and re-fetched over"
+  );
+  assert(
+    incompleteNotes.some((n) => n.includes("already exists but has no registry/guardrail-index.yaml")),
+    "a note must explain why an incomplete existing path was not auto-fetched over"
+  );
+
+  fs.rmSync(harnessScratchRoot, { recursive: true, force: true });
+  console.log("All ensureHarnessCheckout (offline branches) assertions passed.");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
