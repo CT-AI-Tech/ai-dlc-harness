@@ -458,6 +458,14 @@
     runBtn.textContent = ac.running ? "⟳ Running…" : "⟳ Run now";
     runBtn.onclick = () => vscodeApi.postMessage({ type: "runAutomatedChecksNow" });
 
+    // Always available, not just pre-configuration — a compliance-config.yml
+    // can exist and still point at the wrong/stale harness_path (e.g. a
+    // second project whose auto-fetch landed somewhere unexpected), and
+    // re-running the wizard is the only in-UI way to fix that without
+    // hand-editing YAML.
+    const reconfigBtn = document.getElementById("checks-reconfigure-btn");
+    if (reconfigBtn) reconfigBtn.onclick = () => vscodeApi.postMessage({ type: "configureAutomatedChecks" });
+
     if (!ac.configured) {
       listEl.classList.add("hidden");
       listEl.innerHTML = "";

@@ -426,10 +426,16 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     const root = this.activeWorkspaceRoot();
     if (!root) return;
 
+    // Pre-fill with whatever's already configured, not a fixed default — this
+    // is also how a user re-runs the wizard to FIX a compliance-config.yml
+    // that points at the wrong/stale harness checkout (e.g. a second project
+    // whose auto-fetch landed somewhere unexpected), so they need to see the
+    // current value to know what to change, not just a blank slate.
+    const existing = loadComplianceConfig(root, []);
     const harnessPathInput = await vscode.window.showInputBox({
       title: "AI-DLC harness location",
       prompt: "Path to the ai-dlc-harness checkout (relative to this project, or absolute)",
-      value: "../ai-dlc-harness",
+      value: existing?.harness_path || "../ai-dlc-harness",
     });
     if (!harnessPathInput) return;
 
