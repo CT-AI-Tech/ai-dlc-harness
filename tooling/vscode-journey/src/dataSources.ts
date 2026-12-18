@@ -276,16 +276,20 @@ export const PHASES_BY_VIEW_MODE: Record<ViewMode, string[]> = {
 };
 
 /**
- * One project-level skill, scanned from `<root>/<id>/SKILL.md` under any of
- * SKILL_ROOTS below — the same on-disk convention Claude Code itself reads
- * (confirmed against this project's own installed skills), which Devin's own
- * `.devin/skills/` also happens to follow: a `---`-delimited YAML frontmatter
- * block, every field optional, `name` defaulting to the directory name. This
- * extension is deliberately agent-agnostic here — it reads whatever skill
- * folders a project actually has, not just Claude Code's. Still
- * project-level only for v1 — not a user-home directory, not plugin-provided
- * skills — since those aren't resolvable relative to a workspace root the
- * way everything else this extension reads is.
+ * One project-level skill, scanned from `<root>/<id>/SKILL.md` under any
+ * `.claude/skills` or `.devin/skills` folder found anywhere in the
+ * workspace (see findSkillRoots) — the same on-disk convention Claude Code
+ * itself reads (confirmed against this project's own installed skills),
+ * which Devin's own `.devin/skills/` also happens to follow: a
+ * `---`-delimited YAML frontmatter block, every field optional, `name`
+ * defaulting to the directory name. This extension is deliberately
+ * agent-agnostic here — it reads whatever skill folders a project actually
+ * has, not just Claude Code's, and not just at the workspace root: a
+ * monorepo or multi-app project commonly nests an agent's own folder (e.g.
+ * `apps/shell/.devin/skills/`) well below the top level. Still project-level
+ * only for v1 — not a user-home directory, not plugin-provided skills —
+ * since those aren't resolvable relative to a workspace root the way
+ * everything else this extension reads is.
  */
 export interface SkillSummary {
   /** Directory name under its skills root — what the owning agent actually
@@ -302,23 +306,87 @@ export interface SkillSummary {
    *  not something a person types `/name` for. */
   userInvocable: boolean;
   /** Which agent's skill folder this was found under (e.g. "Claude Code",
-   *  "Devin") — see SKILL_ROOTS. The same id can legitimately exist under two
-   *  roots as two distinct skills; this is how the UI tells them apart
-   *  instead of silently merging or dropping one. */
+   *  "Devin") — see SKILL_ROOT_LEAVES. The same id can legitimately exist
+   *  under two roots as two distinct skills; this is how the UI tells them
+   *  apart instead of silently merging or dropping one. */
   source: string;
 }
 
 /**
- * Skill-folder conventions this extension understands. Each is just a
- * `<dir>/<id>/SKILL.md` layout with the same frontmatter shape — adding
- * support for another agent that follows this convention is one line here,
- * not a new parser. Order only affects display grouping, never which
- * entries get dropped.
+ * Skill-folder conventions this extension understands, as the trailing path
+ * segments that mark a skills root (e.g. a directory ending in
+ * `.claude/skills`). Each is just a `<dir>/<id>/SKILL.md` layout with the
+ * same frontmatter shape — adding support for another agent that follows
+ * this convention is one line here, not a new parser. Order only affects
+ * display grouping, never which entries get dropped.
  */
-const SKILL_ROOTS: Array<{ dir: string; source: string }> = [
-  { dir: ".claude/skills", source: "Claude Code" },
-  { dir: ".devin/skills", source: "Devin" },
+const SKILL_ROOT_LEAVES: Array<{ segments: string[]; source: string }> = [
+  { segments: [".claude", "skills"], source: "Claude Code" },
+  { segments: [".devin", "skills"], source: "Devin" },
 ];
+
+/** Directory names never worth descending into while hunting for skill
+ *  roots — dependency trees, build output, and VCS/editor internals. None of
+ *  these legitimately holds a project-level skills folder, and several of
+ *  them (node_modules especially) can be enormous. */
+const SKILL_SCAN_SKIP_DIRS = new Set([
+  "node_modules", ".git", ".hg", ".svn", "dist", "build", "out", "coverage",
+  ".next", ".nuxt", "target", "vendor", "bin", "obj", ".venv", "venv",
+  "__pycache__", ".cache", ".turbo", ".parcel-cache", ".pytest_cache",
+  ".idea", ".vscode", ".pnpm",
+]);
+
+// Bounds on the recursive skill-root scan below — generous enough for any
+// real project layout, but enough to keep a huge/unusual tree from making
+// this scan unbounded.
+const SKILL_SCAN_MAX_DEPTH = 8;
+const SKILL_SCAN_MAX_DIRS = 20000;
+
+/**
+ * Finds every `.claude/skills` and `.devin/skills` folder anywhere under
+ * `workspaceRoot`, not just at the top level. A real project's agent folder
+ * is often nested under a sub-app or package directory (e.g.
+ * `care-orchestration-smart-shell/.devin/skills/`), not the workspace root
+ * the extension happens to be opened on — a top-level-only scan silently
+ * misses those. Skips common dependency/build/VCS directories (see
+ * SKILL_SCAN_SKIP_DIRS) and stops recursing into a folder once it's
+ * identified as a skills root itself (its contents are read by loadSkills,
+ * not walked further here).
+ */
+export function findSkillRoots(workspaceRoot: string): Array<{ dir: string; source: string }> {
+  const found: Array<{ dir: string; source: string }> = [];
+  let dirsVisited = 0;
+
+  function walk(absDir: string, relSegments: string[], depth: number) {
+    if (dirsVisited >= SKILL_SCAN_MAX_DIRS || depth > SKILL_SCAN_MAX_DEPTH) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    dirsVisited++;
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || SKILL_SCAN_SKIP_DIRS.has(entry.name)) continue;
+      const childRel = [...relSegments, entry.name];
+
+      const matchedLeaf = SKILL_ROOT_LEAVES.find(
+        (leaf) =>
+          childRel.length >= leaf.segments.length &&
+          childRel.slice(childRel.length - leaf.segments.length).join("/") === leaf.segments.join("/")
+      );
+      if (matchedLeaf) {
+        found.push({ dir: childRel.join("/"), source: matchedLeaf.source });
+        continue;
+      }
+      walk(path.join(absDir, entry.name), childRel, depth + 1);
+    }
+  }
+
+  walk(workspaceRoot, [], 0);
+  return found;
+}
 
 /**
  * One per-skill scorecard, produced by an LLM-judge pass over a skill's
@@ -549,19 +617,20 @@ function deriveSkillCategory(id: string, frontmatter: Record<string, unknown>): 
 }
 
 /**
- * Scans every known skill root (SKILL_ROOTS) for SKILL.md files — whichever
- * agent's project-level skills happen to exist here, Claude Code's
- * `.claude/skills/`, Devin's `.devin/skills/`, or both at once. This
- * extension cannot invoke or insert into any agent's chat itself — there is
- * no documented API for a third-party extension to do that for Claude Code,
- * Devin, or anything else — so this view is a browsable catalog with
- * copy-to-clipboard and open-file actions, not a remote control.
+ * Scans every `.claude/skills` / `.devin/skills` folder found anywhere under
+ * the workspace (see findSkillRoots) for SKILL.md files — whichever agent's
+ * project-level skills happen to exist here, at whatever depth, or both at
+ * once. This extension cannot invoke or insert into any agent's chat
+ * itself — there is no documented API for a third-party extension to do
+ * that for Claude Code, Devin, or anything else — so this view is a
+ * browsable catalog with copy-to-clipboard and open-file actions, not a
+ * remote control.
  */
 export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSummary[] {
   const skills: SkillSummary[] = [];
-  let anyRootFound = false;
+  const roots = findSkillRoots(workspaceRoot);
 
-  for (const root of SKILL_ROOTS) {
+  for (const root of roots) {
     const skillsDir = path.join(workspaceRoot, ...root.dir.split("/"));
     let dirNames: string[];
     try {
@@ -570,9 +639,8 @@ export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSu
         .filter((e) => e.isDirectory())
         .map((e) => e.name);
     } catch {
-      continue; // this agent's skills folder just isn't used in this project — not an error
+      continue; // shouldn't happen — findSkillRoots just confirmed this directory exists
     }
-    anyRootFound = true;
 
     for (const id of dirNames) {
       const skillPath = path.join(skillsDir, id, "SKILL.md");
@@ -598,9 +666,9 @@ export function loadSkills(workspaceRoot: string, notes: string[] = []): SkillSu
   }
 
   skills.sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source));
-  if (!anyRootFound) {
+  if (roots.length === 0) {
     notes.push(
-      `No skills folder found (looked for ${SKILL_ROOTS.map((r) => r.dir + "/").join(", ")}) — nothing to list on the Skills view yet.`
+      "No .claude/skills/ or .devin/skills/ folder found anywhere under this workspace (searched at any depth) — nothing to list on the Skills view yet."
     );
   } else if (skills.length === 0) {
     notes.push("No skills found under any known skills folder — nothing to list on the Skills view yet.");

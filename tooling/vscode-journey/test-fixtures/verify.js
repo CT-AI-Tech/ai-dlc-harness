@@ -13,6 +13,8 @@ const {
   ensureAtlassianMcpConfig,
   ensureHarnessCheckout,
   githubCodeloadZipUrl,
+  findSkillRoots,
+  loadSkills,
 } = require("../out/dataSources");
 
 const projectRoot = path.join(__dirname, "sample-project");
@@ -591,3 +593,66 @@ console.log("\n--- ensureHarnessCheckout (offline branches only — no real netw
   console.error(err);
   process.exit(1);
 });
+
+console.log("\n--- findSkillRoots / loadSkills: nested (not-top-level) skill folders ---");
+const nestedScratchRoot = path.join(__dirname, "nested-skills-scan-scratch");
+fs.rmSync(nestedScratchRoot, { recursive: true, force: true });
+
+// A top-level Claude Code root (the common case) ...
+fs.mkdirSync(path.join(nestedScratchRoot, ".claude", "skills", "root-level-skill"), { recursive: true });
+fs.writeFileSync(
+  path.join(nestedScratchRoot, ".claude", "skills", "root-level-skill", "SKILL.md"),
+  '---\nname: "root-level-skill"\ndescription: "A top-level skill."\n---\n\nbody\n'
+);
+
+// ... alongside a Devin root nested several levels down under a sub-app, the
+// real-world layout this fix is for (e.g. care-orchestration-smart-shell/.devin/skills/).
+fs.mkdirSync(
+  path.join(nestedScratchRoot, "apps", "care-orchestration-smart-shell", ".devin", "skills", "add-shell-route"),
+  { recursive: true }
+);
+fs.writeFileSync(
+  path.join(nestedScratchRoot, "apps", "care-orchestration-smart-shell", ".devin", "skills", "add-shell-route", "SKILL.md"),
+  '---\nname: "add-shell-route"\ndescription: "Add a route."\n---\n\nbody\n'
+);
+
+// ... and a decoy under node_modules that must never be surfaced.
+fs.mkdirSync(path.join(nestedScratchRoot, "node_modules", "some-pkg", ".devin", "skills", "decoy"), { recursive: true });
+fs.writeFileSync(
+  path.join(nestedScratchRoot, "node_modules", "some-pkg", ".devin", "skills", "decoy", "SKILL.md"),
+  '---\nname: "decoy"\n---\n\nbody\n'
+);
+
+const nestedRoots = findSkillRoots(nestedScratchRoot);
+assert(
+  nestedRoots.some((r) => r.dir === ".claude/skills" && r.source === "Claude Code"),
+  "findSkillRoots must find a top-level .claude/skills"
+);
+assert(
+  nestedRoots.some(
+    (r) => r.dir === "apps/care-orchestration-smart-shell/.devin/skills" && r.source === "Devin"
+  ),
+  "findSkillRoots must find a .devin/skills folder nested several directories deep"
+);
+assert(
+  !nestedRoots.some((r) => r.dir.includes("node_modules")),
+  "findSkillRoots must never descend into node_modules"
+);
+
+const nestedSkillsNotes = [];
+const nestedSkills = loadSkills(nestedScratchRoot, nestedSkillsNotes);
+assert(nestedSkills.length === 2, `expected exactly 2 real skills found (root-level + nested), got ${nestedSkills.length}`);
+const nestedDevinSkill = nestedSkills.find((s) => s.id === "add-shell-route");
+assert(!!nestedDevinSkill, "the nested Devin skill must be present in loadSkills' results");
+assert(
+  nestedDevinSkill.path === "apps/care-orchestration-smart-shell/.devin/skills/add-shell-route/SKILL.md",
+  `the nested skill's path must reflect its real, non-top-level location, got "${nestedDevinSkill?.path}"`
+);
+assert(nestedDevinSkill.source === "Devin", "the nested skill must still be correctly attributed to Devin");
+assert(
+  !nestedSkills.some((s) => s.id === "decoy"),
+  "the node_modules decoy skill must never be surfaced by loadSkills"
+);
+
+fs.rmSync(nestedScratchRoot, { recursive: true, force: true });
+console.log("All findSkillRoots / loadSkills (nested) assertions passed.");

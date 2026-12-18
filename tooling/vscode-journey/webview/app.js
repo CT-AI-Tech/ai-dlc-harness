@@ -16,6 +16,16 @@
     vscodeApi.postMessage({ type: "openFile", path: p });
   }
 
+  // A skill's own root folder, derived from its path rather than assumed to
+  // be at the workspace top level — a skill's path is always
+  // "<...any depth...>/.claude/skills/<id>/SKILL.md" (or .devin/skills), so
+  // dropping the last two segments (id, SKILL.md) always recovers the root,
+  // nested or not.
+  function skillRootFromPath(s) {
+    const parts = s.path.split("/");
+    return parts.slice(0, -2).join("/") + "/";
+  }
+
   const EMPTY_MODEL = {
     viewMode: "architect",
     featureDirectory: null,
@@ -75,7 +85,7 @@
       // Roots actually represented, derived from each skill's own path
       // rather than a hardcoded list — stays correct as more agent
       // conventions are added without touching this line.
-      const rootsFound = [...new Set(skillsFound.map((s) => s.path.split("/").slice(0, 2).join("/") + "/"))];
+      const rootsFound = [...new Set(skillsFound.map(skillRootFromPath))];
       title.textContent = "AI-DLC Skills";
       sub.textContent = rootsFound.length
         ? `${skillsFound.length} skill(s) found under ${rootsFound.join(", ")}`
@@ -913,7 +923,7 @@
         <div class="skill-row1">
           <span class="skill-name-group">
             <span class="skill-name" data-path="${esc(s.path)}">${esc(s.name)}</span>
-            <span class="chip skill-source" title="Found under ${esc(s.path.split("/").slice(0, 2).join("/"))}/">${esc(s.source)}</span>
+            <span class="chip skill-source" title="Found under ${esc(skillRootFromPath(s))}">${esc(s.source)}</span>
           </span>
           <span class="skill-slash">/${esc(s.name)}</span>
         </div>
