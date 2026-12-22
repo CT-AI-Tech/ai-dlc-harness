@@ -11,6 +11,8 @@ const {
   writeAutomatedChecksReport,
   loadAutomatedChecksReport,
   ensureAtlassianMcpConfig,
+  ensureClaudeCodeHooksConfigured,
+  ensureDevinHooksConfigured,
   ensureHarnessCheckout,
   githubCodeloadZipUrl,
   findSkillRoots,
@@ -527,6 +529,139 @@ assert(fs.readFileSync(mcpJsonPath, "utf8") === "{ this is not valid json", "an 
 
 fs.rmSync(mcpScratchRoot, { recursive: true, force: true });
 console.log("\nAll ensureAtlassianMcpConfig assertions passed.");
+
+console.log("\n--- ensureClaudeCodeHooksConfigured (.claude/settings.json hook wiring, additive/idempotent) ---");
+// Regression test for a real bug found via a live `claude -p` run against
+// tooling/agent-hooks (2026-12-22): an earlier version of this function
+// wrote {command:"node", args:[scriptPath]}. Claude Code's hook executor
+// only runs `command` as a single, directly-runnable command line — `args`
+// is appended, not merged into a spawn() argv — so that shape ran plain
+// `node` with NO script file while still piping the hook's JSON to its
+// stdin. With nothing to run, Node fell back to its own "evaluate stdin as
+// a script" behavior and threw a SyntaxError on the JSON's first `:`
+// (confirmed via `claude -d hooks`'s debug log: "node:internal/main/eval_stdin").
+// Both real hooks (UserPromptSubmit, Stop) silently never fired. The fix
+// puts the full invocation in `command` and leaves `args` empty, matching
+// Claude Code's own hooks.json examples (format.sh/block-rm.sh).
+const hooksScratchRoot = path.join(__dirname, "claude-hooks-scratch");
+fs.rmSync(hooksScratchRoot, { recursive: true, force: true });
+fs.mkdirSync(hooksScratchRoot, { recursive: true });
+const hooksSettingsPath = path.join(hooksScratchRoot, ".claude", "settings.json");
+const fakeHarnessPath = path.join(hooksScratchRoot, "fake-harness");
+
+const hooksFirstRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
+assert(hooksFirstRun.status === "configured", `first run with no settings.json must report "configured", got "${hooksFirstRun.status}"`);
+const hooksWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
+const upsHook = hooksWritten.hooks.UserPromptSubmit[0].hooks[0];
+const stopHook = hooksWritten.hooks.Stop[0].hooks[0];
+assert(
+  typeof upsHook.command === "string" && upsHook.command.startsWith("node ") && upsHook.command.includes("user-prompt-submit.js"),
+  `UserPromptSubmit's command must be a single, fully-runnable command line (the regression bug's own failure mode), got ${JSON.stringify(upsHook)}`
+);
+assert(
+  Array.isArray(upsHook.args) && upsHook.args.length === 0,
+  `args must be empty — the whole invocation belongs in "command", not split out, got ${JSON.stringify(upsHook.args)}`
+);
+assert(
+  typeof stopHook.command === "string" && stopHook.command.startsWith("node ") && stopHook.command.includes("stop.js"),
+  `Stop's command must likewise be a single, fully-runnable command line, got ${JSON.stringify(stopHook)}`
+);
+
+const hooksSecondRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
+assert(hooksSecondRun.status === "already-configured", `re-running once both hooks exist must report "already-configured", got "${hooksSecondRun.status}"`);
+
+const gitignoreWritten = fs.readFileSync(path.join(hooksScratchRoot, ".gitignore"), "utf8");
+assert(gitignoreWritten.includes(".ai-dlc-harness/"), "a successful configure must also gitignore the ephemeral retry-state directory");
+
+// A human/other tool's own hooks for a DIFFERENT event must never be
+// clobbered — this must be additive, not a blind overwrite.
+fs.writeFileSync(
+  hooksSettingsPath,
+  JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo hi" }] }] } }, null, 2)
+);
+const hooksThirdRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
+assert(hooksThirdRun.status === "configured", `adding our hooks alongside an existing unrelated PreToolUse hook must still report "configured", got "${hooksThirdRun.status}"`);
+const mergedHooksWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
+assert(!!mergedHooksWritten.hooks.PreToolUse, "an existing, unrelated PreToolUse hook must survive untouched");
+assert(mergedHooksWritten.hooks.UserPromptSubmit.length === 1 && mergedHooksWritten.hooks.Stop.length === 1, "our two hooks must be added alongside it");
+
+// Re-running Configure against a DIFFERENT harness checkout (e.g. the
+// wizard was re-run to fix a stale harness_path) must update our existing
+// entry's command in place, never leave a stale duplicate alongside the
+// new one — this is what lets the extension's "Configure" button safely
+// re-wire hooks on every run instead of only the first.
+const otherHarnessPath = path.join(hooksScratchRoot, "other-fake-harness");
+const hooksFourthRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, otherHarnessPath);
+assert(hooksFourthRun.status === "configured", `pointing at a different harness path must report "configured" (something changed), got "${hooksFourthRun.status}"`);
+const repointedWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
+assert(repointedWritten.hooks.UserPromptSubmit.length === 1, `re-pointing must update the existing entry in place, not add a duplicate — got ${repointedWritten.hooks.UserPromptSubmit.length} UserPromptSubmit groups`);
+assert(repointedWritten.hooks.Stop.length === 1, `re-pointing must update the existing entry in place, not add a duplicate — got ${repointedWritten.hooks.Stop.length} Stop groups`);
+assert(
+  repointedWritten.hooks.UserPromptSubmit[0].hooks[0].command.includes(otherHarnessPath.split(path.sep).join("/")),
+  "the updated command must point at the new harness path"
+);
+const hooksFifthRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, otherHarnessPath);
+assert(hooksFifthRun.status === "already-configured", `re-running once settled on the new harness path must report "already-configured", got "${hooksFifthRun.status}"`);
+
+// A broken/unparsable settings.json must never be silently replaced.
+fs.writeFileSync(hooksSettingsPath, "{ this is not valid json");
+const hooksBrokenRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
+assert(hooksBrokenRun.status === "unparsable-existing-file", `an unparsable settings.json must report "unparsable-existing-file", got "${hooksBrokenRun.status}"`);
+assert(fs.readFileSync(hooksSettingsPath, "utf8") === "{ this is not valid json", "an unparsable settings.json must be left completely untouched, never overwritten");
+
+fs.rmSync(hooksScratchRoot, { recursive: true, force: true });
+console.log("\nAll ensureClaudeCodeHooksConfigured assertions passed.");
+
+console.log("\n--- ensureDevinHooksConfigured (.devin/hooks.v1.json hook wiring, additive/idempotent) ---");
+// Same test shape as ensureClaudeCodeHooksConfigured above, but for Devin's
+// own hooks file — whose root is the event map DIRECTLY (confirmed against
+// https://docs.devin.ai/cli/extensibility/hooks, fetched 2026-12-22: "the
+// hooks object is the entire file, no wrapper key needed"), unlike Claude
+// Code's settings.json which nests it under a "hooks" key.
+const devinHooksScratchRoot = path.join(__dirname, "devin-hooks-scratch");
+fs.rmSync(devinHooksScratchRoot, { recursive: true, force: true });
+fs.mkdirSync(devinHooksScratchRoot, { recursive: true });
+const devinHooksFilePath = path.join(devinHooksScratchRoot, ".devin", "hooks.v1.json");
+const fakeDevinHarnessPath = path.join(devinHooksScratchRoot, "fake-harness");
+
+const devinHooksFirstRun = ensureDevinHooksConfigured(devinHooksScratchRoot, fakeDevinHarnessPath);
+assert(devinHooksFirstRun.status === "configured", `first run with no hooks.v1.json must report "configured", got "${devinHooksFirstRun.status}"`);
+const devinHooksWritten = JSON.parse(fs.readFileSync(devinHooksFilePath, "utf8"));
+assert(!devinHooksWritten.hooks, "the file's root must be the event map directly — no wrapper 'hooks' key, unlike Claude Code's settings.json");
+const devinUpsHook = devinHooksWritten.UserPromptSubmit[0].hooks[0];
+const devinStopHook = devinHooksWritten.Stop[0].hooks[0];
+assert(
+  typeof devinUpsHook.command === "string" && devinUpsHook.command.startsWith("node ") && devinUpsHook.command.includes("devin/user-prompt-submit.js"),
+  `UserPromptSubmit's command must point at the devin adapter, got ${JSON.stringify(devinUpsHook)}`
+);
+assert(
+  typeof devinStopHook.command === "string" && devinStopHook.command.startsWith("node ") && devinStopHook.command.includes("devin/stop.js"),
+  `Stop's command must point at the devin adapter, got ${JSON.stringify(devinStopHook)}`
+);
+
+const devinHooksSecondRun = ensureDevinHooksConfigured(devinHooksScratchRoot, fakeDevinHarnessPath);
+assert(devinHooksSecondRun.status === "already-configured", `re-running once both hooks exist must report "already-configured", got "${devinHooksSecondRun.status}"`);
+
+// Re-pointing at a different harness checkout must upsert in place, not
+// leave a stale duplicate — same discipline as the Claude Code side.
+const otherDevinHarnessPath = path.join(devinHooksScratchRoot, "other-fake-harness");
+const devinHooksThirdRun = ensureDevinHooksConfigured(devinHooksScratchRoot, otherDevinHarnessPath);
+assert(devinHooksThirdRun.status === "configured", `pointing at a different harness path must report "configured", got "${devinHooksThirdRun.status}"`);
+const devinRepointedWritten = JSON.parse(fs.readFileSync(devinHooksFilePath, "utf8"));
+assert(devinRepointedWritten.UserPromptSubmit.length === 1, `re-pointing must update the existing entry in place, not add a duplicate — got ${devinRepointedWritten.UserPromptSubmit.length} UserPromptSubmit groups`);
+assert(
+  devinRepointedWritten.UserPromptSubmit[0].hooks[0].command.includes(otherDevinHarnessPath.split(path.sep).join("/")),
+  "the updated command must point at the new harness path"
+);
+
+// A broken/unparsable hooks.v1.json must never be silently replaced.
+fs.writeFileSync(devinHooksFilePath, "{ this is not valid json");
+const devinHooksBrokenRun = ensureDevinHooksConfigured(devinHooksScratchRoot, fakeDevinHarnessPath);
+assert(devinHooksBrokenRun.status === "unparsable-existing-file", `an unparsable hooks.v1.json must report "unparsable-existing-file", got "${devinHooksBrokenRun.status}"`);
+assert(fs.readFileSync(devinHooksFilePath, "utf8") === "{ this is not valid json", "an unparsable hooks.v1.json must be left completely untouched, never overwritten");
+
+fs.rmSync(devinHooksScratchRoot, { recursive: true, force: true });
+console.log("\nAll ensureDevinHooksConfigured assertions passed.");
 
 console.log("\n--- githubCodeloadZipUrl (pure, offline) ---");
 assert(

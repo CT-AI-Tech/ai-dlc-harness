@@ -12,6 +12,11 @@ import {
   AutomatedChecksReport,
   ensureAtlassianMcpConfig,
   ensureHarnessCheckout,
+  ensureClaudeCodeHooksConfigured,
+  ensureDevinHooksConfigured,
+  resolveHarnessPath,
+  loadHarnessLoopMetrics,
+  HarnessLoopEvent,
   DEFAULT_HARNESS_REPO_URL,
 } from "./dataSources";
 
@@ -119,7 +124,9 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(provider.viewId, provider),
     vscode.commands.registerCommand("aidlcJourney.refresh", () => provider.refresh()),
-    vscode.commands.registerCommand("aidlcJourney.connectAtlassian", () => provider.connectAtlassianMcp())
+    vscode.commands.registerCommand("aidlcJourney.connectAtlassian", () => provider.connectAtlassianMcp()),
+    vscode.commands.registerCommand("aidlcJourney.setupClaudeCodeHooks", () => provider.setupClaudeCodeHooks()),
+    vscode.commands.registerCommand("aidlcJourney.setupDevinHooks", () => provider.setupDevinHooks())
   );
 
   // Watch exactly the files a Speckit hook run (via the compliance-check
@@ -204,6 +211,10 @@ interface AutomatedChecksViewModel {
   report: AutomatedChecksReport | null;
   running: boolean;
   notes: string[];
+  // Written by tooling/agent-hooks (host-level hooks — Claude Code today),
+  // not by this watcher's own runAutomatedChecks pass. Empty until a
+  // configured hook actually fires. See loadHarnessLoopMetrics.
+  harnessLoopEvents: HarnessLoopEvent[];
 }
 
 interface CombinedPayload {
@@ -285,6 +296,10 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
         this.configureAutomatedChecks();
       } else if (message?.type === "connectAtlassianMcp") {
         this.connectAtlassianMcp();
+      } else if (message?.type === "setupClaudeCodeHooks") {
+        this.setupClaudeCodeHooks();
+      } else if (message?.type === "setupDevinHooks") {
+        this.setupDevinHooks();
       }
     });
 
@@ -321,6 +336,7 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
           report: null,
           running: false,
           notes: ["Open a project folder to use Automated Checks."],
+          harnessLoopEvents: [],
         },
       };
     }
@@ -347,10 +363,12 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
         notes: [
           "No compliance-config.yml found — click Configure to set the harness path and vertical directly (no agent or Speckit extension needed).",
         ],
+        harnessLoopEvents: [],
       };
     }
     const evidenceDir = compliance.evidence_dir || ".specify/compliance";
     const report = loadAutomatedChecksReport(root, evidenceDir);
+    const harnessLoopEvents = loadHarnessLoopMetrics(root, evidenceDir, notes);
     if (!report && !this.automatedChecksRunning) {
       // A completed run that still produced no report always has a specific
       // reason (runner not found, nothing matched, parse failure, ...) — show
@@ -372,6 +390,7 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       report,
       running: this.automatedChecksRunning,
       notes,
+      harnessLoopEvents,
     };
   }
 
@@ -421,7 +440,11 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
   /** Bootstraps compliance-config.yml with nothing but native VS Code
    *  prompts — no chat, no agent, no LLM call. Mirrors the shape
    *  /compliance-check's own Step 1 bootstrap writes, so either path
-   *  produces a config the other recognizes identically. */
+   *  produces a config the other recognizes identically. Also wires the
+   *  Claude Code hooks (see setupClaudeCodeHooks) once the config is
+   *  written, so picking a vertical here is the only manual step —
+   *  the harness fetch and the hook wiring both happen automatically
+   *  right after, with no second button to remember to click. */
   private async configureAutomatedChecks() {
     const root = this.activeWorkspaceRoot();
     if (!root) return;
@@ -495,6 +518,18 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
       5000
     );
     this.runAutomatedChecksNow("manual-run");
+
+    // Everything else a project needs — the harness fetch (already done
+    // above if it wasn't there) and every host's own hook wiring — happens
+    // automatically from here. Both setup*Hooks() calls re-read the config
+    // we just wrote and are themselves idempotent, so re-running Configure
+    // later (e.g. to fix a stale harness_path) safely leaves already-correct
+    // hooks alone rather than erroring or duplicating entries. Both run
+    // unconditionally: a project not actually using one of these hosts just
+    // gets an unused hooks file sitting there, which costs nothing and saves
+    // a second manual step the day that project adds the other host.
+    await this.setupClaudeCodeHooks();
+    await this.setupDevinHooks();
   }
 
   /** Project-level MCP config only — this extension never becomes an MCP
@@ -524,6 +559,104 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     } else {
       vscode.window.showWarningMessage(
         `.mcp.json exists but isn't valid JSON, so it was left untouched — fix it by hand, then try again. (${result.path})`
+      );
+    }
+  }
+
+  /** Wires the tooling/agent-hooks/claude-code adapters into this project's
+   *  .claude/settings.json — the automatic, no-skill-invocation context
+   *  injection (UserPromptSubmit) and eval-retry (Stop) loop. Requires
+   *  Automated Checks to already be configured (same harness_path/vertical
+   *  the hooks themselves resolve at runtime), so points the user there
+   *  first rather than duplicating that wizard. */
+  async setupClaudeCodeHooks() {
+    const root = this.activeWorkspaceRoot();
+    if (!root) {
+      vscode.window.showWarningMessage("Open a project folder first.");
+      return;
+    }
+    const compliance = loadComplianceConfig(root, []);
+    if (!compliance) {
+      vscode.window.showWarningMessage(
+        "Configure Automated Checks first (sets the harness path and vertical these hooks also need)."
+      );
+      return;
+    }
+
+    const harnessPathResolved = resolveHarnessPath(root, compliance.harness_path);
+    if (!fs.existsSync(path.join(harnessPathResolved, "tooling", "agent-hooks", "claude-code", "stop.js"))) {
+      vscode.window.setStatusBarMessage(`[agent-hooks] harness not found at ${harnessPathResolved} — fetching it from GitHub...`, 5000);
+      const fetchNotes: string[] = [];
+      await ensureHarnessCheckout(harnessPathResolved, compliance.harness_repo_url || DEFAULT_HARNESS_REPO_URL, fetchNotes);
+      if (!fs.existsSync(path.join(harnessPathResolved, "tooling", "agent-hooks", "claude-code", "stop.js"))) {
+        vscode.window.showErrorMessage(
+          `Could not find tooling/agent-hooks under ${harnessPathResolved} even after fetching. ${fetchNotes[fetchNotes.length - 1] || ""}`
+        );
+        return;
+      }
+    }
+
+    const result = ensureClaudeCodeHooksConfigured(root, harnessPathResolved);
+    if (result.status === "configured") {
+      vscode.window.showInformationMessage(
+        "Wired UserPromptSubmit (context injection) and Stop (eval + automatic retry, capped at 3 attempts) hooks into .claude/settings.json " +
+          "(and added .ai-dlc-harness/ — its local, ephemeral retry-count state — to .gitignore). " +
+          "Reload this project in Claude Code for the new hooks to take effect. Metrics appear on the Eval tab's Context & Retry Loop view once a hook actually fires."
+      );
+      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(result.path));
+    } else if (result.status === "already-configured") {
+      vscode.window.showInformationMessage("Claude Code hooks for this harness are already configured in .claude/settings.json.");
+    } else {
+      vscode.window.showWarningMessage(
+        `.claude/settings.json exists but isn't valid JSON, so it was left untouched — fix it by hand, then try again. (${result.path})`
+      );
+    }
+  }
+
+  /** Same idea as setupClaudeCodeHooks(), targeting Devin CLI's own hooks
+   *  file instead: wires tooling/agent-hooks/devin into .devin/hooks.v1.json.
+   *  Both adapters share the exact same selection/dedup/eval-retry logic
+   *  (lib/hook-core.js) — this just points Devin's own hook contract at it. */
+  async setupDevinHooks() {
+    const root = this.activeWorkspaceRoot();
+    if (!root) {
+      vscode.window.showWarningMessage("Open a project folder first.");
+      return;
+    }
+    const compliance = loadComplianceConfig(root, []);
+    if (!compliance) {
+      vscode.window.showWarningMessage(
+        "Configure Automated Checks first (sets the harness path and vertical these hooks also need)."
+      );
+      return;
+    }
+
+    const harnessPathResolved = resolveHarnessPath(root, compliance.harness_path);
+    if (!fs.existsSync(path.join(harnessPathResolved, "tooling", "agent-hooks", "devin", "stop.js"))) {
+      vscode.window.setStatusBarMessage(`[agent-hooks] harness not found at ${harnessPathResolved} — fetching it from GitHub...`, 5000);
+      const fetchNotes: string[] = [];
+      await ensureHarnessCheckout(harnessPathResolved, compliance.harness_repo_url || DEFAULT_HARNESS_REPO_URL, fetchNotes);
+      if (!fs.existsSync(path.join(harnessPathResolved, "tooling", "agent-hooks", "devin", "stop.js"))) {
+        vscode.window.showErrorMessage(
+          `Could not find tooling/agent-hooks under ${harnessPathResolved} even after fetching. ${fetchNotes[fetchNotes.length - 1] || ""}`
+        );
+        return;
+      }
+    }
+
+    const result = ensureDevinHooksConfigured(root, harnessPathResolved);
+    if (result.status === "configured") {
+      vscode.window.showInformationMessage(
+        "Wired UserPromptSubmit (context injection) and Stop (eval + automatic retry, capped at 3 attempts) hooks into .devin/hooks.v1.json " +
+          "(and added .ai-dlc-harness/ — its local, ephemeral retry-count state — to .gitignore). " +
+          "Metrics appear on the Eval tab's Context & Retry Loop view once a hook actually fires, alongside any Claude Code hook events."
+      );
+      vscode.commands.executeCommand("vscode.open", vscode.Uri.file(result.path));
+    } else if (result.status === "already-configured") {
+      vscode.window.showInformationMessage("Devin hooks for this harness are already configured in .devin/hooks.v1.json.");
+    } else {
+      vscode.window.showWarningMessage(
+        `.devin/hooks.v1.json exists but isn't valid JSON, so it was left untouched — fix it by hand, then try again. (${result.path})`
       );
     }
   }

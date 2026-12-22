@@ -1,8 +1,8 @@
 {
   "name": "aidlc-journey",
   "displayName": "AI-DLC Journey",
-  "description": "Journey/Skills/Checks/Eval tabs for the AI-DLC compliance harness — guardrails, design plan, deterministic checks, a skills catalog spanning Claude Code and Devin, and agent-process metrics, live and always current. Speckit is used when present, but not required.",
-  "version": "0.24.0",
+  "description": "Journey/Skills/Checks/Eval tabs for the AI-DLC compliance harness — guardrails, design plan, deterministic checks, a skills catalog spanning Claude Code and Devin, agent-process metrics, and a host-level context-injection/eval-retry hook loop for both Claude Code and Devin, live and always current. Speckit is used when present, but not required.",
+  "version": "0.28.0",
   "publisher": "ct-ai-tech",
   "license": "UNLICENSED",
   "private": true,
@@ -43,6 +43,14 @@
       {
         "command": "aidlcJourney.connectAtlassian",
         "title": "AI-DLC Journey: Connect Jira / Confluence / Bitbucket (MCP)"
+      },
+      {
+        "command": "aidlcJourney.setupClaudeCodeHooks",
+        "title": "AI-DLC Journey: Set up Claude Code Hooks (context injection + eval retry)"
+      },
+      {
+        "command": "aidlcJourney.setupDevinHooks",
+        "title": "AI-DLC Journey: Set up Devin Hooks (context injection + eval retry)"
       }
     ],
     "configuration": {

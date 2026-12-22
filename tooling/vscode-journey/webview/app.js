@@ -53,6 +53,7 @@
     report: null,
     running: false,
     notes: [],
+    harnessLoopEvents: [],
   };
 
   const EMPTY_PAYLOAD = {
@@ -69,8 +70,9 @@
   // sends all four sub-models (architect/dev/qa/skills) in one payload.
   let activeTab = "journey";
   let activePersona = "architect";
-  // Eval's own sub-tab: "process" (Agent Process) or "skills" (Skill
-  // Quality) — same pattern as the persona sub-tabs, one level deeper.
+  // Eval's own sub-tab: "process" (Agent Process), "loop" (Context & Retry
+  // Loop), or "skills" (Skill Quality) — same pattern as the persona
+  // sub-tabs, one level deeper.
   let evalSubTab = "process";
 
   function renderHeader(model) {
@@ -465,6 +467,12 @@
     // hand-editing YAML.
     const reconfigBtn = document.getElementById("checks-reconfigure-btn");
     if (reconfigBtn) reconfigBtn.onclick = () => vscodeApi.postMessage({ type: "configureAutomatedChecks" });
+
+    const setupHooksBtn = document.getElementById("checks-setup-hooks-btn");
+    if (setupHooksBtn) setupHooksBtn.onclick = () => vscodeApi.postMessage({ type: "setupClaudeCodeHooks" });
+
+    const setupDevinHooksBtn = document.getElementById("checks-setup-devin-hooks-btn");
+    if (setupDevinHooksBtn) setupDevinHooksBtn.onclick = () => vscodeApi.postMessage({ type: "setupDevinHooks" });
 
     if (!ac.configured) {
       listEl.classList.add("hidden");
@@ -1096,6 +1104,118 @@
     });
   }
 
+  // Eval > Context & Retry Loop sub-tab: renders
+  // _harness-loop/harness-loop-metrics.json (written by the tooling/agent-hooks
+  // adapters, never by this watcher) — the proof that a configured host-level
+  // hook (UserPromptSubmit/Stop, shared logic across Claude Code and Devin
+  // today) is actually firing, not just wired up. Events from either host
+  // interleave in the same log, distinguished by each event's own `tool`
+  // field. Takes the automatedChecks view model (same place
+  // harness_path/vertical/the hooks-setup buttons live), not the persona model.
+  function hlEventSummaryHtml(e) {
+    if (e.kind === "context-injection") {
+      const addedCount = (e.injected_guardrail_ids || []).length;
+      if (addedCount === 0) {
+        const skippedCount = (e.skipped_duplicate_ids || []).length;
+        return `<span class="hl-decision hl-decision-context-dedup">matched, nothing new</span> — ${esc(skippedCount)} already shown this session (0 chars)`;
+      }
+      return `<span class="hl-decision hl-decision-context-injection">context injected</span> — ${esc(addedCount)} new guardrail${addedCount === 1 ? "" : "s"} (${esc(e.injected_chars || 0)} chars)`;
+    }
+    const decision = e.decision || "unknown";
+    const label =
+      decision === "block" ? "blocked — retry forced" : decision === "allow-after-cap" ? "retry cap hit, allowed" : decision === "allow" ? "allowed (clean pass)" : decision;
+    const capNote = (decision === "block" || decision === "allow-after-cap") && e.max_retries ? ` / cap ${esc(e.max_retries)}` : "";
+    return `<span class="hl-decision hl-decision-${esc(decision)}">${esc(label)}</span>${e.attempt ? ` (attempt ${esc(e.attempt)}${capNote})` : ""}`;
+  }
+
+  function hlEventDetailHtml(e) {
+    if (e.kind === "context-injection") {
+      const added = e.injected_guardrail_ids || [];
+      const skipped = e.skipped_duplicate_ids || [];
+      const parts = [];
+      if (added.length > 0) {
+        parts.push(`<div class="hl-detail-line"><span class="hl-detail-label">Added:</span> ${added.map((id) => `<code>${esc(id)}</code>`).join(" ")}</div>`);
+      }
+      if (skipped.length > 0) {
+        parts.push(`<div class="hl-detail-line hl-detail-muted"><span class="hl-detail-label">Already shown this session (skipped):</span> ${skipped.map((id) => `<code>${esc(id)}</code>`).join(" ")}</div>`);
+      }
+      if (e.additional_context) {
+        parts.push(
+          `<details class="hl-raw-context"><summary>Exact text injected into the prompt</summary><pre>${esc(e.additional_context)}</pre></details>`
+        );
+      }
+      return parts.length > 0 ? `<div class="hl-detail">${parts.join("")}</div>` : "";
+    }
+    const failing = e.failing_checks || [];
+    if (failing.length === 0) return "";
+    return `<div class="hl-detail">${failing.map((f) => `[${esc(f.guardrail_id)}] ${esc(f.check)}: ${esc(f.message)}`).join("<br>")}</div>`;
+  }
+
+  function renderHarnessLoop(ac) {
+    const panelEl = document.getElementById("harness-loop-panel");
+    const emptyEl = document.getElementById("harness-loop-empty");
+    const contentEl = document.getElementById("harness-loop-content");
+    const events = (ac && ac.harnessLoopEvents) || [];
+
+    panelEl.classList.remove("hidden");
+
+    if (events.length === 0) {
+      contentEl.classList.add("hidden");
+      contentEl.innerHTML = "";
+      emptyEl.classList.remove("hidden");
+      emptyEl.innerHTML = ac && ac.configured
+        ? `No hook events logged yet. Hooks are wired automatically for Claude Code and Devin once <strong>Configure…</strong> has been run (Checks tab) — reload the project (or restart the Devin CLI session), then use it normally and this fills in.`
+        : `Click <strong>Configure…</strong> on the Checks tab first — it sets the harness path/vertical and wires the hooks automatically in one step.`;
+      return;
+    }
+
+    emptyEl.classList.add("hidden");
+    contentEl.classList.remove("hidden");
+
+    const injections = events.filter((e) => e.kind === "context-injection");
+    const retries = events.filter((e) => e.kind === "eval-retry");
+    const blocked = retries.filter((e) => e.decision === "block").length;
+    const allowedClean = retries.filter((e) => e.decision === "allow").length;
+    const cappedOut = retries.filter((e) => e.decision === "allow-after-cap").length;
+    const passRate = retries.length > 0 ? Math.round(((allowedClean + cappedOut) / retries.length) * 100) : null;
+    // How much the per-session dedup actually saved: every id in
+    // skipped_duplicate_ids is one guardrail summary that would have been
+    // re-injected (and stayed in the transcript forever) without it.
+    const dedupSavedCount = injections.reduce((sum, e) => sum + (e.skipped_duplicate_ids || []).length, 0);
+    const turnsWithNothingNew = injections.filter((e) => (e.injected_guardrail_ids || []).length === 0 && (e.skipped_duplicate_ids || []).length > 0).length;
+
+    const statsHtml = `
+      <div class="ap-stats-line">
+        <span class="ap-stat-item"><strong>${esc(injections.length)}</strong> context injections</span>
+        <span class="ap-stat-item"><strong>${esc(retries.length)}</strong> eval-retry checks</span>
+        <span class="ap-stat-item"><strong>${esc(blocked)}</strong> blocked (forced retry)</span>
+        ${passRate !== null ? `<span class="ap-stat-item"><strong>${esc(passRate)}%</strong> <span class="ap-stat-muted">eventually passed</span></span>` : ""}
+        ${cappedOut > 0 ? `<span class="ap-stat-item ap-stat-muted">${esc(cappedOut)} hit the retry cap</span>` : ""}
+        ${dedupSavedCount > 0 ? `<span class="ap-stat-item ap-stat-dedup">${esc(dedupSavedCount)} repeat injection${dedupSavedCount === 1 ? "" : "s"} avoided by dedup</span>` : ""}
+        ${turnsWithNothingNew > 0 ? `<span class="ap-stat-item ap-stat-muted">${esc(turnsWithNothingNew)} turn${turnsWithNothingNew === 1 ? "" : "s"} injected nothing (all already shown)</span>` : ""}
+      </div>`;
+
+    // Most recent first — that's what "is this working right now" needs.
+    const sorted = [...events].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+    const eventsHtml = sorted
+      .map((e) => {
+        const when = new Date(e.timestamp);
+        const whenText = isNaN(when.getTime()) ? e.timestamp : when.toLocaleTimeString();
+        return `
+          <div class="hl-event">
+            <div class="hl-event-row1">
+              <span class="hl-tool-badge">${esc(e.tool)}</span>
+              ${hlEventSummaryHtml(e)}
+              <span class="hl-time">${esc(whenText)}</span>
+            </div>
+            ${hlEventDetailHtml(e)}
+          </div>`;
+      })
+      .join("");
+
+    contentEl.innerHTML = `${statsHtml}<div class="hl-events">${eventsHtml}</div>`;
+  }
+
   function sqScoreTier(score, max) {
     if (!max) return "mixed";
     const pct = score / max;
@@ -1204,6 +1324,11 @@
         // (loaded alongside the skills catalog itself), not on
         // architect/dev/qa — reuse that model here rather than `model`.
         renderSkillQuality(payload.skills);
+      } else if (evalSubTab === "loop") {
+        // harnessLoopEvents lives on automatedChecks (project-level, same
+        // place harness_path/vertical/the hooks-setup button live), not on
+        // any persona model.
+        renderHarnessLoop(payload.automatedChecks);
       } else {
         renderAgentProcess(model);
       }

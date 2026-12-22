@@ -1535,6 +1535,271 @@ export function loadAutomatedChecksReport(
 }
 
 /**
+ * One entry from `_harness-loop/harness-loop-metrics.json` — written by the
+ * tooling/agent-hooks adapters (see that folder's own header comments), not
+ * by this extension. Two distinct `kind`s share one log: a context-injection
+ * event (UserPromptSubmit-style, tool-agnostic) and an eval-retry event
+ * (Stop-style). Deliberately loose/partial-optional here rather than two
+ * separate interfaces — the Eval tab renders whichever fields a given kind
+ * actually set, same tolerance as every other sidecar type in this file.
+ */
+export interface HarnessLoopEvent {
+  schema_version: string;
+  timestamp: string;
+  tool: string; // "claude-code" | "codex" | "devin" | "cursor", open-ended on purpose
+  hook_event: string;
+  kind: "context-injection" | "eval-retry" | string;
+  session_id: string | null;
+  vertical?: string;
+  matched_guardrail_count?: number;
+  injected_guardrail_ids?: string[];
+  // Guardrail ids that matched this turn but were NOT re-injected because
+  // they were already shown earlier this same session_id (per-session
+  // dedup — see tooling/agent-hooks/lib/injected-guardrails-state.js).
+  skipped_duplicate_ids?: string[];
+  injected_chars?: number;
+  // The actual additionalContext text sent to the model this turn (null
+  // when nothing new was injected) — kept so the Journey view can show
+  // exactly how the prompt's context was updated, not just which ids.
+  additional_context?: string | null;
+  decision?: "allow" | "block" | "allow-after-cap" | string;
+  attempt?: number;
+  // The retry cap this attempt is being checked against (see
+  // tooling/agent-hooks/lib/retry-state.js's MAX_RETRIES_DEFAULT) — carried
+  // on the event itself so the Journey view never hard-codes the number.
+  max_retries?: number;
+  checked_guardrail_ids?: string[];
+  failing_checks?: Array<{ guardrail_id: string; check: string; message: string }>;
+}
+
+/**
+ * Parses the loop-metrics sidecar the agent-hooks adapters write on every
+ * invocation. Absence is the common case until a hook has actually fired at
+ * least once — degrades the same way every other sidecar here does: a note,
+ * never a failure. Project-wide, not feature-scoped (these hooks fire
+ * outside any Speckit feature context), so unlike loadEvidence this takes no
+ * `slug`.
+ */
+export function loadHarnessLoopMetrics(
+  workspaceRoot: string,
+  evidenceDir: string,
+  notes: string[] = []
+): HarnessLoopEvent[] {
+  const entries = readJsonSafe<HarnessLoopEvent[]>(
+    path.join(workspaceRoot, evidenceDir, "_harness-loop", "harness-loop-metrics.json")
+  );
+  if (!entries || !Array.isArray(entries)) {
+    notes.push(
+      "No harness-loop-metrics.json yet — it's written automatically once a configured host-level hook (Claude Code, Codex, Devin, Cursor) actually fires. Run \"Set up Claude Code hooks\" on the Checks tab, then use Claude Code in this project."
+    );
+    return [];
+  }
+  return entries;
+}
+
+export type ClaudeCodeHooksSetupStatus = "configured" | "already-configured" | "unparsable-existing-file";
+
+export interface ClaudeCodeHooksSetupResult {
+  status: ClaudeCodeHooksSetupStatus;
+  path: string;
+}
+
+/**
+ * Upserts the two tooling/agent-hooks/claude-code adapter scripts into
+ * .claude/settings.json's UserPromptSubmit and Stop hook arrays — same
+ * "read, parse, add only what's missing, never clobber an unparsable
+ * existing file" discipline as ensureAtlassianMcpConfig below. A hook group
+ * for some OTHER event (e.g. PreToolUse) is always left untouched. Within
+ * UserPromptSubmit/Stop, this recognizes "our" entry by the adapter
+ * script's basename (user-prompt-submit.js / stop.js) rather than its full
+ * path, so re-running after Configure points at a different harness
+ * checkout updates that entry's command in place instead of leaving a
+ * stale duplicate alongside the new one. Idempotent: re-running when both
+ * entries already point at the current harnessPathResolved reports
+ * "already-configured" and touches nothing.
+ */
+export function ensureClaudeCodeHooksConfigured(
+  workspaceRoot: string,
+  harnessPathResolved: string
+): ClaudeCodeHooksSetupResult {
+  const settingsPath = path.join(workspaceRoot, ".claude", "settings.json");
+  let settings: any = {};
+  if (fs.existsSync(settingsPath)) {
+    const raw = fs.readFileSync(settingsPath, "utf8");
+    try {
+      settings = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return { status: "unparsable-existing-file", path: settingsPath };
+    }
+  }
+  if (!settings || typeof settings !== "object") settings = {};
+  if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
+
+  const scriptsDir = path.join(harnessPathResolved, "tooling", "agent-hooks", "claude-code").split(path.sep).join("/");
+  const scriptFor: Record<string, string> = {
+    UserPromptSubmit: `${scriptsDir}/user-prompt-submit.js`,
+    Stop: `${scriptsDir}/stop.js`,
+  };
+
+  // Claude Code's own hooks.json examples (format.sh, block-rm.sh) show
+  // `command` as the FULL, directly-runnable command line and `args` always
+  // empty — confirmed the hard way: an earlier version of this function
+  // split the invocation into command:"node" + args:[scriptPath], and
+  // Claude Code ran "node" with NO positional argument while still piping
+  // the hook's JSON payload to its stdin. With no script file to run, Node
+  // falls back to its own "evaluate stdin as a script" behavior and throws
+  // a SyntaxError on the first `:` in the JSON — a confirmed failure mode
+  // (`node:internal/main/eval_stdin`, surfaced via `claude -d hooks`), not a
+  // theoretical one. Putting the whole invocation in `command` avoids it.
+  const commandFor = (scriptPath: string) => `node "${scriptPath}"`;
+  const basenameFor: Record<string, string> = {
+    UserPromptSubmit: "user-prompt-submit.js",
+    Stop: "stop.js",
+  };
+
+  const findOurHook = (groups: unknown, basename: string): { command: string } | null => {
+    if (!Array.isArray(groups)) return null;
+    for (const g of groups) {
+      if (!Array.isArray(g?.hooks)) continue;
+      for (const h of g.hooks) {
+        if (typeof h?.command === "string" && h.command.includes(basename)) return h;
+      }
+    }
+    return null;
+  };
+
+  let changed = false;
+  for (const eventName of Object.keys(scriptFor)) {
+    const scriptPath = scriptFor[eventName];
+    const desiredCommand = commandFor(scriptPath);
+    if (!Array.isArray(settings.hooks[eventName])) settings.hooks[eventName] = [];
+    const existingHook = findOurHook(settings.hooks[eventName], basenameFor[eventName]);
+    if (!existingHook) {
+      settings.hooks[eventName].push({
+        matcher: "",
+        hooks: [{ type: "command", command: desiredCommand, args: [], timeout: 30 }],
+      });
+      changed = true;
+    } else if (existingHook.command !== desiredCommand) {
+      existingHook.command = desiredCommand;
+      changed = true;
+    }
+  }
+
+  if (!changed) return { status: "already-configured", path: settingsPath };
+
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+  fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  ensureGitignoreEntry(workspaceRoot, ".ai-dlc-harness/");
+  return { status: "configured", path: settingsPath };
+}
+
+/**
+ * Same upsert-by-basename discipline as ensureClaudeCodeHooksConfigured,
+ * targeting Devin CLI's own hooks file instead: `.devin/hooks.v1.json`.
+ * Confirmed against https://docs.devin.ai/cli/extensibility/hooks
+ * (fetched 2026-12-22) that this file's structure differs from Claude
+ * Code's settings.json in one real way — its root IS the event map
+ * directly ({"UserPromptSubmit": [...], "Stop": [...]}), with no "hooks"
+ * wrapper key — docs: "In .devin/hooks.v1.json, the hooks object is the
+ * entire file (no wrapper key needed). In all other locations, hooks are
+ * nested under the "hooks" key in a settings file." Each hook entry's
+ * shape ({"matcher", "hooks": [{"type": "command", "command"}]}) is
+ * otherwise identical to Claude Code's, and the docs show no "args" field
+ * at all for Devin's command hooks, so the adapter script's whole
+ * invocation goes in `command`, same as the Claude Code side's own fix.
+ */
+export function ensureDevinHooksConfigured(
+  workspaceRoot: string,
+  harnessPathResolved: string
+): ClaudeCodeHooksSetupResult {
+  const hooksPath = path.join(workspaceRoot, ".devin", "hooks.v1.json");
+  let hooksFile: any = {};
+  if (fs.existsSync(hooksPath)) {
+    const raw = fs.readFileSync(hooksPath, "utf8");
+    try {
+      hooksFile = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return { status: "unparsable-existing-file", path: hooksPath };
+    }
+  }
+  if (!hooksFile || typeof hooksFile !== "object") hooksFile = {};
+
+  const scriptsDir = path.join(harnessPathResolved, "tooling", "agent-hooks", "devin").split(path.sep).join("/");
+  const scriptFor: Record<string, string> = {
+    UserPromptSubmit: `${scriptsDir}/user-prompt-submit.js`,
+    Stop: `${scriptsDir}/stop.js`,
+  };
+  const commandFor = (scriptPath: string) => `node "${scriptPath}"`;
+  const basenameFor: Record<string, string> = {
+    UserPromptSubmit: "user-prompt-submit.js",
+    Stop: "stop.js",
+  };
+
+  const findOurHook = (groups: unknown, basename: string): { command: string } | null => {
+    if (!Array.isArray(groups)) return null;
+    for (const g of groups) {
+      if (!Array.isArray(g?.hooks)) continue;
+      for (const h of g.hooks) {
+        if (typeof h?.command === "string" && h.command.includes(basename)) return h;
+      }
+    }
+    return null;
+  };
+
+  let changed = false;
+  for (const eventName of Object.keys(scriptFor)) {
+    const scriptPath = scriptFor[eventName];
+    const desiredCommand = commandFor(scriptPath);
+    if (!Array.isArray(hooksFile[eventName])) hooksFile[eventName] = [];
+    const existingHook = findOurHook(hooksFile[eventName], basenameFor[eventName]);
+    if (!existingHook) {
+      hooksFile[eventName].push({
+        matcher: "",
+        hooks: [{ type: "command", command: desiredCommand, timeout: 30 }],
+      });
+      changed = true;
+    } else if (existingHook.command !== desiredCommand) {
+      existingHook.command = desiredCommand;
+      changed = true;
+    }
+  }
+
+  if (!changed) return { status: "already-configured", path: hooksPath };
+
+  fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
+  fs.writeFileSync(hooksPath, JSON.stringify(hooksFile, null, 2) + "\n");
+  ensureGitignoreEntry(workspaceRoot, ".ai-dlc-harness/");
+  return { status: "configured", path: hooksPath };
+}
+
+/**
+ * Appends one line to the project's .gitignore if it isn't already covered —
+ * used here for `.ai-dlc-harness/`, the ephemeral per-session retry-count
+ * state the Stop hook writes (see tooling/agent-hooks/lib/retry-state.js's
+ * own header comment for why it exists and why it's purely local state).
+ * Never overwrites or reorders the existing file; a missing .gitignore is
+ * created with just this one line.
+ */
+function ensureGitignoreEntry(workspaceRoot: string, entry: string): void {
+  const gitignorePath = path.join(workspaceRoot, ".gitignore");
+  let existing = "";
+  if (fs.existsSync(gitignorePath)) {
+    try {
+      existing = fs.readFileSync(gitignorePath, "utf8");
+    } catch {
+      return; // leave an unreadable .gitignore untouched rather than risk clobbering it
+    }
+  }
+  const alreadyCovered = existing
+    .split(/\r?\n/)
+    .some((line) => line.trim() === entry || line.trim() === entry.replace(/\/$/, ""));
+  if (alreadyCovered) return;
+  const needsLeadingNewline = existing.length > 0 && !existing.endsWith("\n");
+  fs.writeFileSync(gitignorePath, existing + (needsLeadingNewline ? "\n" : "") + entry + "\n");
+}
+
+/**
  * External-tool connectivity (Jira/Confluence/Bitbucket) — deliberately just
  * project-level MCP config, not a credential store or an API client this
  * extension maintains itself. Claude Code (or any other MCP-capable agent)
