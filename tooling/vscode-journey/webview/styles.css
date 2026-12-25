@@ -673,7 +673,22 @@ footer#notes:empty { display: none; }
 .hl-decision-allow-after-cap { color: var(--status-flagged); }
 .hl-decision-context-injection { color: var(--accent); }
 .hl-decision-context-dedup { color: var(--muted); }
+.hl-decision-deny { color: var(--status-blocked); }
 .hl-time { margin-left: auto; color: var(--muted); font-size: 10.5px; }
+.hl-tokens { color: var(--muted); font-weight: 400; font-size: 10.5px; }
+.hl-finding {
+  display: inline-block;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  font-weight: 600;
+  margin-left: 2px;
+  border: 1px solid currentColor;
+}
+.hl-finding-block { color: var(--status-blocked); }
+.hl-finding-flag { color: var(--status-flagged); }
+.hl-stat-block { color: var(--status-blocked); }
+.hl-stat-flag { color: var(--status-flagged); }
 .hl-detail { margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .hl-detail-line { margin-top: 2px; }
 .hl-detail-muted { color: var(--muted); opacity: 0.8; }

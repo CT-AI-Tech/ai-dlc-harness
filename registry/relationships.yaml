@@ -108,3 +108,33 @@ edges:
     to: GR-ENG-NUANCE-001
     edge_type: traces_to
     note: Deprecated patterns and high-nuance patterns are both cases of an agent copying what's statistically common in the codebase rather than what's actually correct.
+
+  - from: GR-GEN-PII-LOG-001
+    to: GR-HIPAA-SEC-001
+    edge_type: traces_to
+    note: General PII-in-logs and PHI-in-logs are the same failure mode (sensitive values reaching an unaudited log sink) scoped to different data classes - a logging review should check both together.
+
+  - from: GR-EHR-AUDIT-001
+    to: GR-HIPAA-SEC-001
+    edge_type: traces_to
+    note: ONC's audit-trail certification criterion and HIPAA's audit-control technical safeguard describe overlapping but not identical logging obligations for the same PHI access events.
+
+  - from: GR-EHR-TERMINOLOGY-001
+    to: GR-EHR-USCDI-001
+    edge_type: traces_to
+    note: A field can map to the correct USCDI data class yet still carry a free-text or ad hoc code with no standard terminology binding - evaluate the data-class mapping and the terminology binding together.
+
+  - from: GR-EHR-PATIENTACCESS-001
+    to: GR-EHR-INFOBLOCK-001
+    edge_type: traces_to
+    note: Restricting or delaying a patient's own access through the Patient Access API is a form of information blocking unless it maps to a named 45 CFR Part 171 exception.
+
+  - from: GR-EHR-PATIENTACCESS-001
+    to: GR-EHR-SMART-001
+    edge_type: depends_on
+    note: The CMS Patient Access API is implemented as a SMART-on-FHIR endpoint, so the authorization design SMART-001 governs determines whether the access API can be built at all.
+
+  - from: GR-EHR-CONSENT-001
+    to: GR-HIPAA-PRIV-001
+    edge_type: traces_to
+    note: A disclosure-specific consent/authorization record and HIPAA minimum-necessary scoping are both controls on the same third-party data share - a disclosure review should check both.

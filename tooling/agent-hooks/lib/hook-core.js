@@ -17,6 +17,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const {
   resolveProjectContext,
+  loadComplianceConfig,
   filterGuardrailsAnyPhase,
   filterAutomatedCheckGuardrails,
   matchTagsInText,
@@ -25,6 +26,8 @@ const {
 const { appendLoopEvent } = require("./evidence");
 const { getAlreadyInjected, recordInjected } = require("./injected-guardrails-state");
 const { incrementRetryCount, resetRetryCount, MAX_RETRIES_DEFAULT } = require("./retry-state");
+const { scan: scanForSensitiveData, redactValue } = require("./phi-scan");
+const { readLatestUsage } = require("./token-usage");
 
 const MAX_INJECTED_GUARDRAILS = 5;
 
@@ -50,22 +53,75 @@ function buildAdditionalContext(newOnes) {
  * when nothing should be written at all (not a harness-enabled project, no
  * candidates, no match, or every match already shown this session).
  */
-function handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel }) {
+function handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel, transcriptPath, contextWindowSize }) {
   const { config, index } = resolveProjectContext(cwd);
   if (!config) return null; // not a harness-enabled project — true no-op
 
+  const evidenceDir = config.evidence_dir || DEFAULT_EVIDENCE_DIR;
+  // Best-effort only — see lib/token-usage.js's own header for why this can
+  // be stale, missing, or wrong, and never a documented Claude Code field.
+  const tokens = readLatestUsage(transcriptPath);
+
+  // PHI/PII check runs BEFORE guardrail matching/injection: a prompt that
+  // contains a hardcoded credential or card number is blocked outright
+  // (Claude Code's UserPromptSubmit hook can only block or add context, it
+  // cannot rewrite the prompt text itself — see lib/phi-scan.js's header for
+  // why SSN-shaped literals are flagged, not blocked, here).
+  const promptScan = scanForSensitiveData(prompt);
+  if (promptScan.hasBlocking) {
+    appendLoopEvent(cwd, evidenceDir, {
+      tool: toolLabel,
+      hook_event: "UserPromptSubmit",
+      kind: "pii-scan",
+      surface: "prompt",
+      session_id: sessionId,
+      decision: "block",
+      findings: promptScan.findings,
+      tokens,
+      context_window_size: contextWindowSize || null,
+    });
+    const blocking = promptScan.findings.filter((f) => f.severity === "block");
+    const reason =
+      "AI-DLC harness: this prompt appears to contain a hardcoded credential or payment-card-shaped value — remove it before continuing:\n" +
+      blocking.map((f) => `- ${f.label}`).join("\n");
+    return JSON.stringify({ decision: "block", reason });
+  }
+  const piiFlags = promptScan.findings.filter((f) => f.severity === "flag");
+  // A flagged (not blocking) PHI-shaped match must never be silently dropped
+  // just because no guardrail tag happened to match this same turn — these
+  // are two independent signals, and the no-candidates/no-tag-match paths
+  // below would otherwise return null before anything gets logged.
+  function logPiiFlagsOnlyIfAny() {
+    if (piiFlags.length === 0) return;
+    appendLoopEvent(cwd, evidenceDir, {
+      tool: toolLabel,
+      hook_event: "UserPromptSubmit",
+      kind: "pii-scan",
+      surface: "prompt",
+      session_id: sessionId,
+      decision: "allow",
+      findings: piiFlags,
+      tokens,
+      context_window_size: contextWindowSize || null,
+    });
+  }
+
   const candidates = filterGuardrailsAnyPhase(index, config.vertical);
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) {
+    logPiiFlagsOnlyIfAny();
+    return null;
+  }
 
   const matched = matchTagsInText(candidates, prompt);
-  if (matched.length === 0) return null;
+  if (matched.length === 0) {
+    logPiiFlagsOnlyIfAny();
+    return null;
+  }
 
   const ranked = rankByBindingTier(matched);
   const alreadyShown = new Set(getAlreadyInjected(cwd, sessionId));
   const newOnes = ranked.filter((g) => !alreadyShown.has(g.id)).slice(0, MAX_INJECTED_GUARDRAILS);
   const skippedDuplicateIds = ranked.filter((g) => alreadyShown.has(g.id)).map((g) => g.id);
-
-  const evidenceDir = config.evidence_dir || DEFAULT_EVIDENCE_DIR;
 
   if (newOnes.length === 0) {
     appendLoopEvent(cwd, evidenceDir, {
@@ -79,6 +135,9 @@ function handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel }) {
       skipped_duplicate_ids: skippedDuplicateIds,
       injected_chars: 0,
       additional_context: null,
+      tokens,
+      context_window_size: contextWindowSize || null,
+      pii_flags: piiFlags,
     });
     return null;
   }
@@ -98,6 +157,9 @@ function handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel }) {
     skipped_duplicate_ids: skippedDuplicateIds,
     injected_chars: additionalContext.length,
     additional_context: additionalContext,
+    tokens,
+    context_window_size: contextWindowSize || null,
+    pii_flags: piiFlags,
   });
 
   return JSON.stringify({
@@ -106,6 +168,93 @@ function handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel }) {
       additionalContext,
     },
   });
+}
+
+/**
+ * The (C) half: PreToolUse — scan a tool's arguments before it executes.
+ * Credentials/payment-card-shaped literals are denied outright (Claude
+ * Code's PreToolUse hook supports `updatedInput` to rewrite arguments
+ * in-place, but this harness deliberately blocks instead of silently
+ * rewriting — see lib/phi-scan.js's header on why). SSN-shaped literals and
+ * PHI-named fields are logged but allowed (same synthetic-fixture rationale
+ * as the prompt-level check above). Full call logging (input + result
+ * together) happens in handlePostToolUse, not here, so a clean call produces
+ * one evidence row, not two.
+ */
+function handlePreToolUse({ cwd, sessionId, toolLabel, toolName, toolInput }) {
+  const config = loadComplianceConfig(cwd);
+  if (!config) return null; // not a harness-enabled project — true no-op
+
+  const result = scanForSensitiveData(toolInput);
+  if (!result.hasBlocking) return null; // allow silently; handlePostToolUse logs the completed call
+
+  const evidenceDir = config.evidence_dir || DEFAULT_EVIDENCE_DIR;
+  const safeInput = redactValue(toolInput);
+  appendLoopEvent(cwd, evidenceDir, {
+    tool: toolLabel,
+    hook_event: "PreToolUse",
+    kind: "tool-call",
+    session_id: sessionId,
+    tool_name: toolName,
+    tool_input: safeInput,
+    decision: "deny",
+    findings: result.findings,
+  });
+
+  const blocking = result.findings.filter((f) => f.severity === "block");
+  const reason =
+    `AI-DLC harness: blocked ${toolName} — its arguments appear to contain ` +
+    blocking.map((f) => f.label).join(", ") +
+    ". Remove the sensitive value and retry.";
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: reason,
+    },
+  });
+}
+
+/**
+ * The (C) half, continued — PostToolUse: records the completed call (name +
+ * full arguments + result, each PHI/PII-redacted before being written to the
+ * evidence log, so the log itself can never become a new leak) and scans the
+ * RESULT for sensitive content flowing back INTO the model's context (e.g. a
+ * Read/Grep pulling real-looking patient data out of a project file) — a
+ * different risk than PreToolUse's, since the tool has already run by now,
+ * so the only remaining control is whether this result is allowed to reach
+ * the model at all.
+ */
+function handlePostToolUse({ cwd, sessionId, toolLabel, toolName, toolInput, toolResponse }) {
+  const config = loadComplianceConfig(cwd);
+  if (!config) return null; // not a harness-enabled project — true no-op
+
+  const evidenceDir = config.evidence_dir || DEFAULT_EVIDENCE_DIR;
+  const result = scanForSensitiveData(toolResponse);
+  const safeInput = redactValue(toolInput);
+  const safeResponse = redactValue(toolResponse);
+  const decision = result.hasBlocking ? "block" : "allow";
+
+  appendLoopEvent(cwd, evidenceDir, {
+    tool: toolLabel,
+    hook_event: "PostToolUse",
+    kind: "tool-call",
+    session_id: sessionId,
+    tool_name: toolName,
+    tool_input: safeInput,
+    tool_response: safeResponse,
+    decision,
+    findings: result.findings,
+  });
+
+  if (!result.hasBlocking) return null;
+
+  const blocking = result.findings.filter((f) => f.severity === "block");
+  const reason =
+    `AI-DLC harness: ${toolName}'s result appears to contain ` +
+    blocking.map((f) => f.label).join(", ") +
+    " — stopping here rather than letting it reach the model. Review manually before continuing.";
+  return JSON.stringify({ decision: "block", reason });
 }
 
 /** Same defensive parse as run-checks.js's own caller (dataSources.ts):
@@ -210,4 +359,11 @@ function handleStop({ cwd, sessionId, toolLabel }) {
   return JSON.stringify({ decision: "block", reason });
 }
 
-module.exports = { handleUserPromptSubmit, handleStop, MAX_INJECTED_GUARDRAILS, MAX_RETRIES_DEFAULT };
+module.exports = {
+  handleUserPromptSubmit,
+  handleStop,
+  handlePreToolUse,
+  handlePostToolUse,
+  MAX_INJECTED_GUARDRAILS,
+  MAX_RETRIES_DEFAULT,
+};

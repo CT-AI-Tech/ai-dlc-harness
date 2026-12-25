@@ -19,11 +19,14 @@
  *   node "<harnessPath>/tooling/agent-hooks/claude-code/user-prompt-submit.js"
  *
  * Contract (see research_notes/AI coding agent hook support/claude_code.md):
- *   stdin:  {"session_id", "cwd", "prompt", "hook_event_name", ...}
+ *   stdin:  {"session_id", "cwd", "prompt", "transcript_path", "context_window": {"context_window_size"}, "hook_event_name", ...}
  *   stdout: {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<text>"}}
- * Never throws, never blocks the prompt, never prints anything on any
- * internal error or on a project with no compliance-config.yml — a hook
- * script's own failure must never be the reason a developer's prompt breaks.
+ *        or {"decision": "block", "reason": "<text>"} — only when the prompt itself
+ *           appears to contain a hardcoded credential/card number (see
+ *           ../lib/phi-scan.js); never on an internal error.
+ * Never throws, never prints anything on any internal error or on a project
+ * with no compliance-config.yml — a hook script's own failure must never be
+ * the reason a developer's prompt breaks.
  */
 "use strict";
 const fs = require("fs");
@@ -48,8 +51,17 @@ function main() {
   const cwd = input.cwd || process.cwd();
   const prompt = typeof input.prompt === "string" ? input.prompt : "";
   const sessionId = input.session_id || null;
+  const transcriptPath = typeof input.transcript_path === "string" ? input.transcript_path : null;
+  const contextWindowSize = input.context_window && input.context_window.context_window_size;
 
-  const stdout = handleUserPromptSubmit({ cwd, prompt, sessionId, toolLabel: "claude-code" });
+  const stdout = handleUserPromptSubmit({
+    cwd,
+    prompt,
+    sessionId,
+    toolLabel: "claude-code",
+    transcriptPath,
+    contextWindowSize,
+  });
   if (stdout) process.stdout.write(stdout);
 }
 

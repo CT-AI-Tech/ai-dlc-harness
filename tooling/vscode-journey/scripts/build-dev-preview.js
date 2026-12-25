@@ -10,7 +10,7 @@
 // calls a real vscode API.
 const path = require("path");
 const fs = require("fs");
-const { buildJourneyModel, loadComplianceConfig, loadAutomatedChecksReport } = require("../out/dataSources");
+const { buildJourneyModel, loadComplianceConfig, loadAutomatedChecksReport, loadHarnessLoopMetrics } = require("../out/dataSources");
 
 const projectRoot = path.resolve(
   __dirname,
@@ -34,10 +34,11 @@ function buildAutomatedChecksViewModel(root) {
   const notes = [];
   const compliance = loadComplianceConfig(root, notes);
   if (!compliance) {
-    return { configured: false, harnessPath: null, vertical: null, report: null, running: false, notes };
+    return { configured: false, harnessPath: null, vertical: null, report: null, running: false, notes, harnessLoopEvents: [] };
   }
   const evidenceDir = compliance.evidence_dir || ".specify/compliance";
   const report = loadAutomatedChecksReport(root, evidenceDir);
+  const harnessLoopEvents = loadHarnessLoopMetrics(root, evidenceDir, notes);
   return {
     configured: true,
     harnessPath: compliance.harness_path,
@@ -45,6 +46,7 @@ function buildAutomatedChecksViewModel(root) {
     report,
     running: false,
     notes,
+    harnessLoopEvents,
   };
 }
 

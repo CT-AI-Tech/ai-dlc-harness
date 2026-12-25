@@ -8,7 +8,7 @@
 
 version: 1
 generated_from: "guardrail frontmatter under verticals/ and cross-cutting/"
-last_generated: 2026-11-27
+last_generated: 2026-12-25
 
 guardrails:
   - id: GR-MD-CLASS-001
@@ -204,3 +204,168 @@ guardrails:
     applicability_tags: [code-generation, technical-debt, legacy-code, architecture]
     summary: A deprecated pattern still present in the codebase looks like the established convention to an agent unless it's explicitly marked legacy.
     path: cross-cutting/engineering-standards/deprecated-pattern-propagation.md
+
+  - id: GR-ENG-INJECTION-001
+    title: Database and shell commands must never be built by concatenating untrusted input
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, database, sql, shell-execution, code-generation, injection]
+    summary: SQL/NoSQL queries and shell commands must be built with parameterized queries or a safe API, never by string-concatenating or template-interpolating untrusted input.
+    path: cross-cutting/engineering-standards/injection-prevention.md
+    automated_checks: [injection-scan]
+
+  - id: GR-ENG-AUTHZ-001
+    title: Every data-access route must enforce authorization, not just authentication
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, authorization, access-control, api-design, code-generation]
+    summary: Every route that reads or writes per-user/per-record data must check the caller's authorization for that specific resource, not only that they're logged in.
+    path: cross-cutting/engineering-standards/authorization-enforcement.md
+    automated_checks: [route-authz-scan]
+
+  - id: GR-ENG-TLS-001
+    title: Sensitive data must never be sent over plaintext HTTP
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, encryption, tls, https, data-storage, code-generation]
+    summary: A URL that carries credentials, personal data, or any sensitive payload must use https://, never a hardcoded http:// endpoint.
+    path: cross-cutting/engineering-standards/transport-encryption.md
+    automated_checks: [tls-scan]
+
+  - id: GR-ENG-CORS-001
+    title: CORS must never combine a wildcard origin with credentialed requests
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, cors, api-design, code-generation]
+    summary: A CORS policy allowing origin "*" together with credentials:true lets any site make authenticated requests on a victim's behalf.
+    path: cross-cutting/engineering-standards/cors-configuration.md
+    automated_checks: [cors-scan]
+
+  - id: GR-ENG-SECURITYHEADERS-001
+    title: HTTP servers should set standard security response headers
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: advisory
+    category: engineering
+    applicability_tags: [security, http-headers, api-design, code-generation]
+    summary: An HTTP server should set standard hardening headers (CSP, X-Content-Type-Options, X-Frame-Options, HSTS) rather than relying on browser defaults.
+    path: cross-cutting/engineering-standards/security-response-headers.md
+    automated_checks: [security-headers-scan]
+
+  - id: GR-ENG-ERRHANDLING-001
+    title: API error responses must never leak stack traces or internal details to clients
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, error-handling, api-design, code-generation]
+    summary: A caught exception's stack trace or internal error object must never be sent back in an HTTP response body.
+    path: cross-cutting/engineering-standards/error-response-hygiene.md
+    automated_checks: [error-response-scan]
+
+  - id: GR-ENG-SESSION-001
+    title: Session and authentication cookies must be set with secure hardening flags
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    applicability_tags: [security, session-management, cookies, authentication, code-generation]
+    summary: A session/auth cookie must be set with httpOnly, secure, and an explicit sameSite policy.
+    path: cross-cutting/engineering-standards/session-cookie-hardening.md
+    automated_checks: [session-cookie-scan]
+
+  - id: GR-ENG-A11Y-001
+    title: User-facing markup must meet baseline accessibility requirements
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: advisory
+    category: engineering
+    applicability_tags: [accessibility, ui, frontend, code-generation]
+    summary: Images need alt text and form inputs need an associated label at minimum — the baseline, mechanically-checkable slice of WCAG 2.1 AA.
+    path: cross-cutting/engineering-standards/baseline-accessibility.md
+    automated_checks: [a11y-markup-scan]
+
+  - id: GR-ENG-DEPSEC-001
+    title: New dependencies must not pin a version with a well-known critical vulnerability
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: advisory
+    category: engineering
+    applicability_tags: [security, dependencies, supply-chain, code-generation]
+    summary: Adding a dependency pinned to a version with a well-known, widely publicized critical vulnerability must be caught before merge.
+    path: cross-cutting/engineering-standards/known-vulnerable-dependencies.md
+    automated_checks: [known-vulnerable-dep-scan]
+
+  - id: GR-GEN-PII-LOG-001
+    title: General personal data must not appear in application logs
+    vertical: cross-cutting
+    lifecycle_phase: development
+    binding_tier: binding
+    category: engineering
+    related_ids: [GR-HIPAA-SEC-001]
+    applicability_tags: [privacy, logging, pii, data-storage, code-generation]
+    summary: Logs must never contain SSNs, full payment card numbers, or a password/secret value — the general, non-PHI-specific counterpart to GR-HIPAA-SEC-001.
+    path: cross-cutting/general/pii-in-logs.md
+    automated_checks: [pii-log-scan]
+
+  - id: GR-EHR-AUDIT-001
+    title: EHR systems must maintain a tamper-resistant audit trail of EHI access
+    vertical: ehr
+    lifecycle_phase: development
+    binding_tier: binding
+    related_ids: [GR-HIPAA-SEC-001]
+    applicability_tags: [ehr-platform-feature, certified-health-it, audit-logging, phi]
+    summary: Certified EHR functionality must record who accessed/modified EHI, what action was taken, and when, in a log that cannot be altered by the actions it records.
+    path: verticals/ehr/development/audit-trail-tamper-resistance.md
+    automated_checks: [audit-mechanism-present]
+
+  - id: GR-EHR-CDS-001
+    title: Clinical decision support interventions must disclose their source and rationale
+    vertical: ehr
+    lifecycle_phase: development
+    binding_tier: binding
+    applicability_tags: [ehr-platform-feature, clinical-decision-support, cds]
+    summary: A CDS alert/recommendation must carry a visible source attribution (publisher, evidence basis, release date) so a clinician can judge its trustworthiness.
+    path: verticals/ehr/development/cds-transparency.md
+    automated_checks: [cds-source-attribution-scan]
+
+  - id: GR-EHR-TERMINOLOGY-001
+    title: Coded clinical data fields must use standard terminologies, not ad hoc codes
+    vertical: ehr
+    lifecycle_phase: development
+    binding_tier: binding
+    related_ids: [GR-EHR-USCDI-001]
+    applicability_tags: [ehr-platform-feature, ehr-interoperability-app, fhir-data-exchange, clinical-terminology]
+    summary: A condition/medication/lab/procedure field must carry a standard terminology binding (SNOMED CT, LOINC, RxNorm, ICD-10-CM), not a free-text string or ad hoc enum.
+    path: verticals/ehr/development/standard-terminology-mapping.md
+    automated_checks: [coded-field-terminology-scan]
+
+  - id: GR-EHR-PATIENTACCESS-001
+    title: Patient-facing data access must implement the CMS Patient Access API without unreasonable restriction
+    vertical: ehr
+    lifecycle_phase: development
+    binding_tier: binding
+    related_ids: [GR-EHR-INFOBLOCK-001, GR-EHR-SMART-001]
+    applicability_tags: [ehr-platform-feature, health-information-network, patient-facing-access, api-access-restriction]
+    summary: Where a patient-facing FHIR API is in scope, it must expose the patient's own data through a standards-based endpoint without unreasonable delay, cost, or restriction.
+    path: verticals/ehr/development/patient-access-api.md
+    automated_checks: [patient-access-endpoint-scan]
+
+  - id: GR-EHR-CONSENT-001
+    title: Sharing patient data with a third party requires a tracked consent/authorization record
+    vertical: ehr
+    lifecycle_phase: development
+    binding_tier: binding
+    related_ids: [GR-HIPAA-PRIV-001]
+    applicability_tags: [ehr-platform-feature, ehr-interoperability-app, third-party-app, data-export, phi]
+    summary: Code that exports or shares patient data with a third party must check/record a specific consent or authorization for that disclosure.
+    path: verticals/ehr/development/patient-consent-tracking.md
+    automated_checks: [consent-reference-scan]

@@ -599,7 +599,7 @@ class JourneyViewProvider implements vscode.WebviewViewProvider {
     const result = ensureClaudeCodeHooksConfigured(root, harnessPathResolved);
     if (result.status === "configured") {
       vscode.window.showInformationMessage(
-        "Wired UserPromptSubmit (context injection) and Stop (eval + automatic retry, capped at 3 attempts) hooks into .claude/settings.json " +
+        "Wired UserPromptSubmit (context injection + PHI/PII scan of the prompt), PreToolUse/PostToolUse (tool-call logging + PHI/PII scan of tool arguments and results), and Stop (eval + automatic retry, capped at 3 attempts) hooks into .claude/settings.json " +
           "(and added .ai-dlc-harness/ — its local, ephemeral retry-count state — to .gitignore). " +
           "Reload this project in Claude Code for the new hooks to take effect. Metrics appear on the Eval tab's Context & Retry Loop view once a hook actually fires."
       );

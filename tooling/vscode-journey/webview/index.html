@@ -94,7 +94,7 @@
       <div class="checks-actions">
         <button type="button" id="checks-run-btn" class="checks-run-btn">⟳ Run now</button>
         <button type="button" id="checks-reconfigure-btn" class="checks-configure-btn" title="Pick (or fix) the harness path and vertical — also fetches the harness and wires the Claude Code and Devin hooks automatically, no other setup needed">Configure…</button>
-        <button type="button" id="checks-setup-hooks-btn" class="checks-configure-btn" title="Re-wire just the UserPromptSubmit (context injection) and Stop (eval + retry) hooks into .claude/settings.json — Configure already does this; use this only to repair hooks without re-running the vertical wizard">Re-wire Claude Code hooks…</button>
+        <button type="button" id="checks-setup-hooks-btn" class="checks-configure-btn" title="Re-wire just the UserPromptSubmit (context injection + PHI/PII scan), PreToolUse/PostToolUse (tool-call logging + PHI/PII scan) and Stop (eval + retry) hooks into .claude/settings.json — Configure already does this; use this only to repair hooks without re-running the vertical wizard">Re-wire Claude Code hooks…</button>
         <button type="button" id="checks-setup-devin-hooks-btn" class="checks-configure-btn" title="Re-wire just the UserPromptSubmit (context injection) and Stop (eval + retry) hooks into .devin/hooks.v1.json — Configure already does this; use this only to repair hooks without re-running the vertical wizard">Re-wire Devin hooks…</button>
       </div>
     </div>

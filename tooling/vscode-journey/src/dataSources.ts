@@ -1543,12 +1543,31 @@ export function loadAutomatedChecksReport(
  * separate interfaces — the Eval tab renders whichever fields a given kind
  * actually set, same tolerance as every other sidecar type in this file.
  */
+/** One phi-scan.js finding, as logged on a context-injection/pii-scan/tool-call event. */
+export interface HarnessPiiFinding {
+  type: string; // "credential" | "payment-card-shaped" | "ssn-shaped" | "phi-field"
+  label: string;
+  severity: "block" | "flag";
+  path?: string;
+}
+
+/** Best-effort token usage for the turn this event was logged on — see
+ *  tooling/agent-hooks/lib/token-usage.js's own header for why this is an
+ *  estimate (not a documented Claude Code field), never a guarantee. */
+export interface HarnessTokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  estimated: true;
+}
+
 export interface HarnessLoopEvent {
   schema_version: string;
   timestamp: string;
   tool: string; // "claude-code" | "codex" | "devin" | "cursor", open-ended on purpose
   hook_event: string;
-  kind: "context-injection" | "eval-retry" | string;
+  kind: "context-injection" | "eval-retry" | "tool-call" | "pii-scan" | string;
   session_id: string | null;
   vertical?: string;
   matched_guardrail_count?: number;
@@ -1562,7 +1581,7 @@ export interface HarnessLoopEvent {
   // when nothing new was injected) — kept so the Journey view can show
   // exactly how the prompt's context was updated, not just which ids.
   additional_context?: string | null;
-  decision?: "allow" | "block" | "allow-after-cap" | string;
+  decision?: "allow" | "block" | "allow-after-cap" | "deny" | string;
   attempt?: number;
   // The retry cap this attempt is being checked against (see
   // tooling/agent-hooks/lib/retry-state.js's MAX_RETRIES_DEFAULT) — carried
@@ -1570,6 +1589,24 @@ export interface HarnessLoopEvent {
   max_retries?: number;
   checked_guardrail_ids?: string[];
   failing_checks?: Array<{ guardrail_id: string; check: string; message: string }>;
+  // kind:"tool-call" (PreToolUse deny, or PostToolUse allow/block) — the
+  // full call, PHI/PII-redacted (see tooling/agent-hooks/lib/phi-scan.js's
+  // redactValue) before ever being written here, so this log can't itself
+  // become a new leak.
+  tool_name?: string;
+  tool_input?: unknown;
+  tool_response?: unknown;
+  findings?: HarnessPiiFinding[];
+  // kind:"pii-scan" (prompt-level, logged only when no context-injection
+  // event already carries this turn's pii_flags) — which surface the scan
+  // ran against.
+  surface?: "prompt" | string;
+  // Present on context-injection events: PHI-shaped matches found in the
+  // prompt that were flagged, not blocked (see phi-scan.js's header for why
+  // SSN-shaped literals/PHI-named fields never auto-block).
+  pii_flags?: HarnessPiiFinding[];
+  tokens?: HarnessTokenUsage | null;
+  context_window_size?: number | null;
 }
 
 /**
@@ -1605,18 +1642,42 @@ export interface ClaudeCodeHooksSetupResult {
 }
 
 /**
- * Upserts the two tooling/agent-hooks/claude-code adapter scripts into
- * .claude/settings.json's UserPromptSubmit and Stop hook arrays — same
- * "read, parse, add only what's missing, never clobber an unparsable
- * existing file" discipline as ensureAtlassianMcpConfig below. A hook group
- * for some OTHER event (e.g. PreToolUse) is always left untouched. Within
- * UserPromptSubmit/Stop, this recognizes "our" entry by the adapter
- * script's basename (user-prompt-submit.js / stop.js) rather than its full
- * path, so re-running after Configure points at a different harness
- * checkout updates that entry's command in place instead of leaving a
- * stale duplicate alongside the new one. Idempotent: re-running when both
- * entries already point at the current harnessPathResolved reports
- * "already-configured" and touches nothing.
+ * Root-cause fix for a real, confirmed bug: `path.resolve()`/`path.join()`
+ * on Windows preserve whatever drive-letter case the input happened to
+ * have — so a workspace opened via a path with a lowercase drive letter
+ * (e.g. VS Code's own "recently opened" list, which doesn't always
+ * normalize this) produces a hook `command` string like `node
+ * "c:/Projects/..."`, while a workspace opened via an uppercase-drive path
+ * produces `node "C:/Projects/..."`. Confirmed via `claude -d hooks` against
+ * two otherwise-identical projects (2026-12-22): the lowercase-drive command
+ * silently never fired — no hook debug output, no evidence log entries, no
+ * error anywhere — while the byte-for-byte same command with an uppercase
+ * drive letter fired correctly end to end (context injection, block,
+ * retry-cap). Claude Code's hook dispatch is evidently doing a
+ * case-sensitive comparison somewhere in its own matching/trust logic, so
+ * this normalizes every hook command's drive letter to uppercase — the
+ * convention every other Windows path in this codebase and in Claude Code's
+ * own working project already happens to use — rather than leaving it to
+ * chance which case a given workspace folder resolves to.
+ */
+function normalizeDriveLetter(p: string): string {
+  return /^[a-z]:[\\/]/.test(p) ? p[0].toUpperCase() + p.slice(1) : p;
+}
+
+/**
+ * Upserts the four tooling/agent-hooks/claude-code adapter scripts into
+ * .claude/settings.json's UserPromptSubmit, Stop, PreToolUse and
+ * PostToolUse hook arrays — same "read, parse, add only what's missing,
+ * never clobber an unparsable existing file" discipline as
+ * ensureAtlassianMcpConfig below. A hook group for any OTHER event this
+ * function doesn't manage is always left untouched. Within the four events
+ * above, this recognizes "our" entry by the adapter script's basename
+ * (user-prompt-submit.js / stop.js / pre-tool-use.js / post-tool-use.js)
+ * rather than its full path, so re-running after Configure points at a
+ * different harness checkout updates that entry's command in place instead
+ * of leaving a stale duplicate alongside the new one. Idempotent: re-running
+ * when every entry already points at the current harnessPathResolved
+ * reports "already-configured" and touches nothing.
  */
 export function ensureClaudeCodeHooksConfigured(
   workspaceRoot: string,
@@ -1635,34 +1696,58 @@ export function ensureClaudeCodeHooksConfigured(
   if (!settings || typeof settings !== "object") settings = {};
   if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
 
-  const scriptsDir = path.join(harnessPathResolved, "tooling", "agent-hooks", "claude-code").split(path.sep).join("/");
+  const scriptsDir = normalizeDriveLetter(path.join(harnessPathResolved, "tooling", "agent-hooks", "claude-code").split(path.sep).join("/"));
   const scriptFor: Record<string, string> = {
     UserPromptSubmit: `${scriptsDir}/user-prompt-submit.js`,
     Stop: `${scriptsDir}/stop.js`,
+    // PreToolUse/PostToolUse: the tool-call + PHI/PII observability layer —
+    // see ../agent-hooks/lib/phi-scan.js. Matcher "" (every tool), same
+    // "match everything, let the handler itself decide relevance" choice
+    // already made for UserPromptSubmit/Stop above.
+    PreToolUse: `${scriptsDir}/pre-tool-use.js`,
+    PostToolUse: `${scriptsDir}/post-tool-use.js`,
   };
 
-  // Claude Code's own hooks.json examples (format.sh, block-rm.sh) show
-  // `command` as the FULL, directly-runnable command line and `args` always
-  // empty — confirmed the hard way: an earlier version of this function
-  // split the invocation into command:"node" + args:[scriptPath], and
-  // Claude Code ran "node" with NO positional argument while still piping
-  // the hook's JSON payload to its stdin. With no script file to run, Node
-  // falls back to its own "evaluate stdin as a script" behavior and throws
-  // a SyntaxError on the first `:` in the JSON — a confirmed failure mode
-  // (`node:internal/main/eval_stdin`, surfaced via `claude -d hooks`), not a
-  // theoretical one. Putting the whole invocation in `command` avoids it.
-  const commandFor = (scriptPath: string) => `node "${scriptPath}"`;
+  // This has flipped twice, confirmed the hard way each time, because
+  // Claude Code's CLI and its VS Code extension run hooks through two
+  // different engines that disagree about this field:
+  // - The CLI (`claude -d hooks -p ...`, tested against v2.1.92) appears to
+  //   drop the `args` array entirely — command:"node" + args:[scriptPath]
+  //   ran "node" with no positional argument while still piping the hook's
+  //   JSON payload to its stdin, and Node fell back to evaluating stdin as
+  //   a script, throwing a SyntaxError on the JSON's first `:`
+  //   (`node:internal/main/eval_stdin`). That pushed this function toward
+  //   cramming the whole invocation into `command` as one string.
+  // - The VS Code extension's own hook engine (confirmed via its own log,
+  //   `%APPDATA%/Code/logs/.../exthost/Anthropic.claude-code/Claude
+  //   VSCode.log`, against the extension-bundled engine as of 2026-12-23)
+  //   spawns `command` directly via `uv_spawn` with no shell — so the
+  //   crammed-string form fails with `ENOENT: ... uv_spawn 'node
+  //   "<path>"'`, because the whole string (quotes included) is treated as
+  //   one literal executable name. This engine wants `command` and `args`
+  //   genuinely split, and the fix above visibly works once it is: the
+  //   hook spawns cleanly and the project's evidence log gets real entries
+  //   (verified end to end against a real ehr-demo-* project).
+  // Since the VS Code extension is this harness's primary surface, this
+  // function targets that engine's contract. A future fix in the CLI's own
+  // args handling could make this moot; if the CLI-only path regresses
+  // again, that's the tradeoff being made here, not an oversight.
+  const commandFor = (scriptPath: string) => "node";
+  const argsFor = (scriptPath: string) => [scriptPath];
   const basenameFor: Record<string, string> = {
     UserPromptSubmit: "user-prompt-submit.js",
     Stop: "stop.js",
+    PreToolUse: "pre-tool-use.js",
+    PostToolUse: "post-tool-use.js",
   };
 
-  const findOurHook = (groups: unknown, basename: string): { command: string } | null => {
+  const findOurHook = (groups: unknown, basename: string): { command: string; args?: unknown } | null => {
     if (!Array.isArray(groups)) return null;
     for (const g of groups) {
       if (!Array.isArray(g?.hooks)) continue;
       for (const h of g.hooks) {
         if (typeof h?.command === "string" && h.command.includes(basename)) return h;
+        if (Array.isArray(h?.args) && h.args.some((a: unknown) => typeof a === "string" && a.includes(basename))) return h;
       }
     }
     return null;
@@ -1672,16 +1757,18 @@ export function ensureClaudeCodeHooksConfigured(
   for (const eventName of Object.keys(scriptFor)) {
     const scriptPath = scriptFor[eventName];
     const desiredCommand = commandFor(scriptPath);
+    const desiredArgs = argsFor(scriptPath);
     if (!Array.isArray(settings.hooks[eventName])) settings.hooks[eventName] = [];
     const existingHook = findOurHook(settings.hooks[eventName], basenameFor[eventName]);
     if (!existingHook) {
       settings.hooks[eventName].push({
         matcher: "",
-        hooks: [{ type: "command", command: desiredCommand, args: [], timeout: 30 }],
+        hooks: [{ type: "command", command: desiredCommand, args: desiredArgs, timeout: 30 }],
       });
       changed = true;
-    } else if (existingHook.command !== desiredCommand) {
+    } else if (existingHook.command !== desiredCommand || JSON.stringify(existingHook.args) !== JSON.stringify(desiredArgs)) {
       existingHook.command = desiredCommand;
+      (existingHook as { args?: unknown }).args = desiredArgs;
       changed = true;
     }
   }
@@ -1725,7 +1812,7 @@ export function ensureDevinHooksConfigured(
   }
   if (!hooksFile || typeof hooksFile !== "object") hooksFile = {};
 
-  const scriptsDir = path.join(harnessPathResolved, "tooling", "agent-hooks", "devin").split(path.sep).join("/");
+  const scriptsDir = normalizeDriveLetter(path.join(harnessPathResolved, "tooling", "agent-hooks", "devin").split(path.sep).join("/"));
   const scriptFor: Record<string, string> = {
     UserPromptSubmit: `${scriptsDir}/user-prompt-submit.js`,
     Stop: `${scriptsDir}/stop.js`,

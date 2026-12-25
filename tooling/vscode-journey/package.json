@@ -2,7 +2,7 @@
   "name": "aidlc-journey",
   "displayName": "AI-DLC Journey",
   "description": "Journey/Skills/Checks/Eval tabs for the AI-DLC compliance harness — guardrails, design plan, deterministic checks, a skills catalog spanning Claude Code and Devin, agent-process metrics, and a host-level context-injection/eval-retry hook loop for both Claude Code and Devin, live and always current. Speckit is used when present, but not required.",
-  "version": "0.28.0",
+  "version": "0.29.0",
   "publisher": "ct-ai-tech",
   "license": "UNLICENSED",
   "private": true,

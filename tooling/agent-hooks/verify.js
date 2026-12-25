@@ -144,8 +144,127 @@ console.log("\n--- user-prompt-submit.js: an unrelated prompt on a project with 
 const noConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hooks-verify-noconfig-"));
 const noConfigOut = runHook("claude-code/user-prompt-submit.js", { cwd: noConfigDir, prompt: "store PHI", session_id: "x" });
 assert(noConfigOut === "", `a project with no compliance-config.yml must produce no output, got "${noConfigOut}"`);
-fs.rmSync(noConfigDir, { recursive: true, force: true });
 console.log("no-config no-op assertion passed.");
+
+// ---------------------------------------------------------------------------
+console.log("\n--- phi-scan.js: credentials/card-shaped literals block, SSN-shaped/PHI-field literals only flag ---");
+const { scan: phiScanTest, redactValue: phiRedactTest } = require("./lib/phi-scan");
+const credScan = phiScanTest({ content: 'apiKey: "sk_live_abcdef1234567890"' });
+assert(credScan.hasBlocking, "a quoted secret-shaped assignment must be a blocking finding");
+const ssnScan = phiScanTest({ note: "patient ssn is 123-45-6789" });
+assert(!ssnScan.hasBlocking && ssnScan.hasFlagged, "an SSN-shaped literal must flag, not block (synthetic EHR fixtures legitimately contain these)");
+const keyFieldScan = phiScanTest({ patient: { ssn: "123-45-6789", dob: "1980-01-01" } });
+assert(keyFieldScan.hasFlagged && !keyFieldScan.hasBlocking, "a PHI-named field (ssn/dob) must flag, not block");
+const cleanScan = phiScanTest({ command: "npm install react" });
+assert(!cleanScan.hasBlocking && !cleanScan.hasFlagged, "ordinary content must produce no findings at all");
+const placeholderScan = phiScanTest({ apiKey: "test-placeholder-value-123456" });
+assert(!placeholderScan.hasBlocking, "a recognizable placeholder/test value must never be treated as a real credential");
+const redacted = phiRedactTest({ ssn: "123-45-6789", ok: "fine" });
+assert(redacted.ssn === "[REDACTED:ssn]" && redacted.ok === "fine", "redactValue must mask only the sensitive field, leaving clean fields untouched");
+console.log("phi-scan.js assertions passed.");
+
+// ---------------------------------------------------------------------------
+console.log("\n--- user-prompt-submit.js: a prompt containing a hardcoded credential is blocked outright ---");
+const credPromptProject = makeScratchProject("ehr");
+const credPromptOut = runHook("claude-code/user-prompt-submit.js", {
+  cwd: credPromptProject,
+  prompt: 'wire this up with apiKey: "sk_live_abcdef1234567890" please',
+  session_id: "verify-cred-prompt",
+});
+const credPromptParsed = JSON.parse(credPromptOut);
+assert(credPromptParsed.decision === "block", "a credential-bearing prompt must be blocked, not injected with context");
+assert(/apiKey/.test(credPromptParsed.reason), "the block reason must name what was found");
+const credPromptEvidence = readLoopEvidence(credPromptProject);
+assert(credPromptEvidence.length === 1 && credPromptEvidence[0].kind === "pii-scan" && credPromptEvidence[0].decision === "block", "exactly one blocking pii-scan event must be logged");
+fs.rmSync(credPromptProject, { recursive: true, force: true });
+console.log("credential-in-prompt block assertions passed.");
+
+console.log("\n--- user-prompt-submit.js: an SSN-shaped prompt is flagged (never blocked), even when it matches no guardrail tag ---");
+const ssnPromptProject = makeScratchProject("ehr");
+const ssnPromptOut = runHook("claude-code/user-prompt-submit.js", {
+  cwd: ssnPromptProject,
+  prompt: "patient ssn is 123-45-6789, need PHI handling for this patient record",
+  session_id: "verify-ssn-prompt",
+});
+assert(ssnPromptOut === "" || JSON.parse(ssnPromptOut).decision !== "block", "an SSN-shaped prompt must never be blocked");
+const ssnPromptEvidence = readLoopEvidence(ssnPromptProject);
+assert(ssnPromptEvidence.length >= 1, "an SSN-shaped flag must reach the evidence log even if no guardrail tag matched this turn");
+assert(ssnPromptEvidence.every((e) => e.decision !== "block"), "no logged event for this prompt may be a block decision");
+// Two possible shapes depending on whether a guardrail tag also matched this
+// turn: a standalone kind:"pii-scan" event (no tag match), or the SSN flag
+// carried on the normal kind:"context-injection" event's own pii_flags field
+// (tag match found) — either is correct, the flag must just not be dropped.
+const ssnFlagsFound = ssnPromptEvidence.flatMap((e) => (e.kind === "pii-scan" ? e.findings || [] : e.pii_flags || []));
+assert(ssnFlagsFound.some((f) => f.type === "ssn-shaped"), "the SSN-shaped match must surface somewhere in this turn's logged event(s)");
+fs.rmSync(ssnPromptProject, { recursive: true, force: true });
+console.log("ssn-shaped-prompt flag assertions passed.");
+
+// ---------------------------------------------------------------------------
+console.log("\n--- pre-tool-use.js: a clean tool call is allowed silently; a credential-bearing one is denied ---");
+const preToolProject = makeScratchProject("ehr");
+const cleanPreOut = runHook("claude-code/pre-tool-use.js", {
+  cwd: preToolProject,
+  session_id: "verify-pre-1",
+  tool_name: "Write",
+  tool_input: { file_path: "a.ts", content: "console.log(1);" },
+});
+assert(cleanPreOut === "", "a clean tool call must produce no stdout (allow silently)");
+assert(!fs.existsSync(loopEvidencePath(preToolProject)), "a clean PreToolUse call must not be logged here — handlePostToolUse logs the completed call instead");
+
+const credPreOut = runHook("claude-code/pre-tool-use.js", {
+  cwd: preToolProject,
+  session_id: "verify-pre-1",
+  tool_name: "Write",
+  tool_input: { file_path: "b.ts", content: 'const apiKey = "sk_live_abcdef1234567890";' },
+});
+const credPreParsed = JSON.parse(credPreOut);
+assert(credPreParsed.hookSpecificOutput && credPreParsed.hookSpecificOutput.permissionDecision === "deny", "a credential-bearing tool call must be denied");
+assert(/apiKey/.test(credPreParsed.hookSpecificOutput.permissionDecisionReason), "the deny reason must name what was found");
+const preToolEvidence = readLoopEvidence(preToolProject);
+assert(preToolEvidence.length === 1 && preToolEvidence[0].kind === "tool-call" && preToolEvidence[0].decision === "deny", "exactly one denied tool-call event must be logged");
+assert(preToolEvidence[0].tool_input.content.includes("[REDACTED:"), "the logged tool_input must be redacted, never the raw credential value");
+fs.rmSync(preToolProject, { recursive: true, force: true });
+console.log("pre-tool-use.js assertions passed.");
+
+// ---------------------------------------------------------------------------
+console.log("\n--- post-tool-use.js: logs the completed call with full (redacted) params; blocks when the RESULT carries a credential/card-shaped literal ---");
+const postToolProject = makeScratchProject("ehr");
+const cleanPostOut = runHook("claude-code/post-tool-use.js", {
+  cwd: postToolProject,
+  session_id: "verify-post-1",
+  tool_name: "Read",
+  tool_input: { file_path: "a.ts" },
+  tool_response: "console.log(1);",
+});
+assert(cleanPostOut === "", "a clean tool result must produce no stdout (allow)");
+let postEvidence = readLoopEvidence(postToolProject);
+assert(postEvidence.length === 1 && postEvidence[0].kind === "tool-call" && postEvidence[0].decision === "allow", "the completed call must be logged as kind tool-call, decision allow");
+assert(postEvidence[0].tool_input.file_path === "a.ts" && postEvidence[0].tool_response === "console.log(1);", "a clean call's full params/result must be logged verbatim (no PHI found to redact)");
+
+const cardPostOut = runHook("claude-code/post-tool-use.js", {
+  cwd: postToolProject,
+  session_id: "verify-post-1",
+  tool_name: "Read",
+  tool_input: { file_path: "card.txt" },
+  tool_response: "card on file: 4111111111111111",
+});
+const cardPostParsed = JSON.parse(cardPostOut);
+assert(cardPostParsed.decision === "block", "a tool result carrying a card-shaped literal must block the turn");
+postEvidence = readLoopEvidence(postToolProject);
+assert(postEvidence.length === 2 && postEvidence[1].decision === "block", "the blocked call must still be logged (with the redacted result), not silently dropped");
+assert(postEvidence[1].tool_response.includes("[REDACTED:card-shaped]"), "the logged result must be redacted, never the raw card-shaped literal");
+fs.rmSync(postToolProject, { recursive: true, force: true });
+console.log("post-tool-use.js assertions passed.");
+
+console.log("\n--- pre-tool-use.js / post-tool-use.js: a project with no harness config is a true no-op ---");
+const noConfigDir2 = fs.mkdtempSync(path.join(os.tmpdir(), "agent-hooks-verify-noconfig2-"));
+const noConfigPreOut = runHook("claude-code/pre-tool-use.js", { cwd: noConfigDir2, session_id: "x", tool_name: "Write", tool_input: { content: 'apiKey: "sk_live_abcdef1234567890"' } });
+assert(noConfigPreOut === "", `a project with no compliance-config.yml must produce no output from pre-tool-use.js, got "${noConfigPreOut}"`);
+const noConfigPostOut = runHook("claude-code/post-tool-use.js", { cwd: noConfigDir2, session_id: "x", tool_name: "Read", tool_response: "card on file: 4111111111111111" });
+assert(noConfigPostOut === "", `a project with no compliance-config.yml must produce no output from post-tool-use.js, got "${noConfigPostOut}"`);
+fs.rmSync(noConfigDir2, { recursive: true, force: true });
+console.log("pre/post-tool-use.js no-config no-op assertions passed.");
+fs.rmSync(noConfigDir, { recursive: true, force: true });
 
 // ---------------------------------------------------------------------------
 console.log("\n--- stop.js: blocks on a real binding-guardrail failure, cites the real check message ---");

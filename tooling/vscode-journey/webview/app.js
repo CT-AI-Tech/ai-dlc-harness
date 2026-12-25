@@ -1112,20 +1112,61 @@
   // interleave in the same log, distinguished by each event's own `tool`
   // field. Takes the automatedChecks view model (same place
   // harness_path/vertical/the hooks-setup buttons live), not the persona model.
+  // Shared by context-injection, pii-scan and tool-call events — renders the
+  // turn's best-effort token usage (see tooling/agent-hooks/lib/token-usage.js's
+  // header for why this is an estimate, never a documented Claude Code
+  // field) as a small muted suffix, or "" when no usage was readable this turn.
+  function hlTokensSuffix(e) {
+    if (!e.tokens) return "";
+    const used = (e.tokens.input_tokens || 0) + (e.tokens.output_tokens || 0) + (e.tokens.cache_read_input_tokens || 0);
+    const pct = e.context_window_size ? Math.round((used / e.context_window_size) * 100) : null;
+    return ` <span class="hl-tokens" title="Best-effort estimate read from the session transcript — not an official Claude Code field, can be stale or missing.">· ~${esc(formatTokens(used))} tokens${pct !== null ? ` (${esc(pct)}% of ${esc(formatTokens(e.context_window_size))} window)` : ""}</span>`;
+  }
+
+  function hlFindingBadges(findings) {
+    if (!findings || findings.length === 0) return "";
+    return findings
+      .map((f) => `<span class="hl-finding hl-finding-${esc(f.severity)}" title="${esc(f.path ? `in ${f.path}` : "")}">${f.severity === "block" ? "⛔" : "⚠"} ${esc(f.label)}</span>`)
+      .join(" ");
+  }
+
   function hlEventSummaryHtml(e) {
     if (e.kind === "context-injection") {
       const addedCount = (e.injected_guardrail_ids || []).length;
+      const piiNote = (e.pii_flags || []).length > 0 ? ` ${hlFindingBadges(e.pii_flags)}` : "";
       if (addedCount === 0) {
         const skippedCount = (e.skipped_duplicate_ids || []).length;
-        return `<span class="hl-decision hl-decision-context-dedup">matched, nothing new</span> — ${esc(skippedCount)} already shown this session (0 chars)`;
+        return `<span class="hl-decision hl-decision-context-dedup">matched, nothing new</span> — ${esc(skippedCount)} already shown this session (0 chars)${piiNote}${hlTokensSuffix(e)}`;
       }
-      return `<span class="hl-decision hl-decision-context-injection">context injected</span> — ${esc(addedCount)} new guardrail${addedCount === 1 ? "" : "s"} (${esc(e.injected_chars || 0)} chars)`;
+      return `<span class="hl-decision hl-decision-context-injection">context injected</span> — ${esc(addedCount)} new guardrail${addedCount === 1 ? "" : "s"} (${esc(e.injected_chars || 0)} chars)${piiNote}${hlTokensSuffix(e)}`;
+    }
+    if (e.kind === "pii-scan") {
+      const decision = e.decision || "unknown";
+      const label = decision === "block" ? "blocked — credential/card in prompt" : "flagged — possible PHI in prompt";
+      return `<span class="hl-decision hl-decision-${esc(decision)}">${esc(label)}</span> ${hlFindingBadges(e.findings)}${hlTokensSuffix(e)}`;
+    }
+    if (e.kind === "tool-call") {
+      const decision = e.decision || "unknown";
+      const label =
+        decision === "deny" ? `denied — ${e.tool_name}` : decision === "block" ? `blocked — ${e.tool_name} result flagged` : `${e.tool_name}`;
+      return `<span class="hl-decision hl-decision-${esc(decision)}">${esc(label)}</span> ${hlFindingBadges(e.findings)}`;
     }
     const decision = e.decision || "unknown";
     const label =
       decision === "block" ? "blocked — retry forced" : decision === "allow-after-cap" ? "retry cap hit, allowed" : decision === "allow" ? "allowed (clean pass)" : decision;
     const capNote = (decision === "block" || decision === "allow-after-cap") && e.max_retries ? ` / cap ${esc(e.max_retries)}` : "";
     return `<span class="hl-decision hl-decision-${esc(decision)}">${esc(label)}</span>${e.attempt ? ` (attempt ${esc(e.attempt)}${capNote})` : ""}`;
+  }
+
+  function hlJsonDetails(summaryText, value) {
+    if (value == null) return "";
+    let text;
+    try {
+      text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    } catch {
+      text = String(value);
+    }
+    return `<details class="hl-raw-context"><summary>${esc(summaryText)}</summary><pre>${esc(text)}</pre></details>`;
   }
 
   function hlEventDetailHtml(e) {
@@ -1140,11 +1181,20 @@
         parts.push(`<div class="hl-detail-line hl-detail-muted"><span class="hl-detail-label">Already shown this session (skipped):</span> ${skipped.map((id) => `<code>${esc(id)}</code>`).join(" ")}</div>`);
       }
       if (e.additional_context) {
-        parts.push(
-          `<details class="hl-raw-context"><summary>Exact text injected into the prompt</summary><pre>${esc(e.additional_context)}</pre></details>`
-        );
+        parts.push(hlJsonDetails("Exact text injected into the prompt", e.additional_context));
       }
       return parts.length > 0 ? `<div class="hl-detail">${parts.join("")}</div>` : "";
+    }
+    if (e.kind === "pii-scan") {
+      return `<div class="hl-detail">${(e.findings || []).map((f) => `${f.severity === "block" ? "⛔" : "⚠"} ${esc(f.label)}`).join("<br>")}</div>`;
+    }
+    if (e.kind === "tool-call") {
+      const parts = [hlJsonDetails("Arguments sent to this tool", e.tool_input)];
+      if (e.tool_response !== undefined) parts.push(hlJsonDetails("Result returned by this tool", e.tool_response));
+      if ((e.findings || []).length > 0) {
+        parts.push(`<div class="hl-detail-line">${e.findings.map((f) => `${f.severity === "block" ? "⛔" : "⚠"} ${esc(f.label)}${f.path ? ` (${esc(f.path)})` : ""}`).join("<br>")}</div>`);
+      }
+      return `<div class="hl-detail">${parts.join("")}</div>`;
     }
     const failing = e.failing_checks || [];
     if (failing.length === 0) return "";
@@ -1184,6 +1234,22 @@
     const dedupSavedCount = injections.reduce((sum, e) => sum + (e.skipped_duplicate_ids || []).length, 0);
     const turnsWithNothingNew = injections.filter((e) => (e.injected_guardrail_ids || []).length === 0 && (e.skipped_duplicate_ids || []).length > 0).length;
 
+    // Tool-call + PHI/PII observability layer (PreToolUse/PostToolUse +
+    // prompt-level scanning) — a different axis from the guardrail-context/
+    // eval-retry stats above, so it gets its own stat group.
+    const toolCalls = events.filter((e) => e.kind === "tool-call");
+    const piiScans = events.filter((e) => e.kind === "pii-scan");
+    const deniedCalls = toolCalls.filter((e) => e.decision === "deny").length;
+    const blockedResults = toolCalls.filter((e) => e.decision === "block").length;
+    const allFindings = events.flatMap((e) => e.findings || e.pii_flags || []);
+    const flaggedCount = allFindings.filter((f) => f.severity === "flag").length;
+    const blockedFindingCount = allFindings.filter((f) => f.severity === "block").length;
+    // Most recent first — that's what "is this working right now" needs.
+    // Computed before the stats line so the latest turn's token snapshot can
+    // be shown there too.
+    const sorted = [...events].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
+    const latestWithTokens = sorted.find((e) => e.tokens);
+
     const statsHtml = `
       <div class="ap-stats-line">
         <span class="ap-stat-item"><strong>${esc(injections.length)}</strong> context injections</span>
@@ -1193,10 +1259,16 @@
         ${cappedOut > 0 ? `<span class="ap-stat-item ap-stat-muted">${esc(cappedOut)} hit the retry cap</span>` : ""}
         ${dedupSavedCount > 0 ? `<span class="ap-stat-item ap-stat-dedup">${esc(dedupSavedCount)} repeat injection${dedupSavedCount === 1 ? "" : "s"} avoided by dedup</span>` : ""}
         ${turnsWithNothingNew > 0 ? `<span class="ap-stat-item ap-stat-muted">${esc(turnsWithNothingNew)} turn${turnsWithNothingNew === 1 ? "" : "s"} injected nothing (all already shown)</span>` : ""}
+        ${latestWithTokens ? `<span class="ap-stat-item ap-stat-muted">latest turn${hlTokensSuffix(latestWithTokens)}</span>` : ""}
+      </div>
+      <div class="ap-stats-line">
+        <span class="ap-stat-item"><strong>${esc(toolCalls.length)}</strong> tool calls logged</span>
+        ${deniedCalls > 0 ? `<span class="ap-stat-item hl-stat-block">${esc(deniedCalls)} denied before running</span>` : ""}
+        ${blockedResults > 0 ? `<span class="ap-stat-item hl-stat-block">${esc(blockedResults)} result(s) blocked from reaching the model</span>` : ""}
+        ${blockedFindingCount > 0 ? `<span class="ap-stat-item hl-stat-block">⛔ ${esc(blockedFindingCount)} credential/card finding(s)</span>` : ""}
+        ${flaggedCount > 0 ? `<span class="ap-stat-item hl-stat-flag">⚠ ${esc(flaggedCount)} possible-PHI finding(s) flagged</span>` : ""}
+        ${toolCalls.length === 0 && piiScans.length === 0 && blockedFindingCount === 0 && flaggedCount === 0 ? `<span class="ap-stat-item ap-stat-muted">no PHI/PII-shaped content seen yet</span>` : ""}
       </div>`;
-
-    // Most recent first — that's what "is this working right now" needs.
-    const sorted = [...events].sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)));
     const eventsHtml = sorted
       .map((e) => {
         const when = new Date(e.timestamp);

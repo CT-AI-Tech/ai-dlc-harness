@@ -554,17 +554,32 @@ assert(hooksFirstRun.status === "configured", `first run with no settings.json m
 const hooksWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
 const upsHook = hooksWritten.hooks.UserPromptSubmit[0].hooks[0];
 const stopHook = hooksWritten.hooks.Stop[0].hooks[0];
+// Regression test for a real bug found live against ehr-demo-6 (2026-12-23),
+// confirmed via the VS Code extension's own log
+// (Claude VSCode.log): its hook engine spawns `command` directly via
+// uv_spawn with no shell, so a crammed single string like
+// node "<path>" fails with ENOENT (the whole string, quotes
+// included, is treated as one literal executable name). command and args
+// must be genuinely split for this engine to spawn the hook at all.
 assert(
-  typeof upsHook.command === "string" && upsHook.command.startsWith("node ") && upsHook.command.includes("user-prompt-submit.js"),
-  `UserPromptSubmit's command must be a single, fully-runnable command line (the regression bug's own failure mode), got ${JSON.stringify(upsHook)}`
+  upsHook.command === "node" && Array.isArray(upsHook.args) && upsHook.args.length === 1 && upsHook.args[0].includes("user-prompt-submit.js"),
+  `UserPromptSubmit's command must be split as command:"node", args:[scriptPath] (crammed into one string fails with ENOENT in the VS Code extension's hook engine), got ${JSON.stringify(upsHook)}`
 );
 assert(
-  Array.isArray(upsHook.args) && upsHook.args.length === 0,
-  `args must be empty — the whole invocation belongs in "command", not split out, got ${JSON.stringify(upsHook.args)}`
+  stopHook.command === "node" && Array.isArray(stopHook.args) && stopHook.args.length === 1 && stopHook.args[0].includes("stop.js"),
+  `Stop's command must likewise be split as command:"node", args:[scriptPath], got ${JSON.stringify(stopHook)}`
+);
+// PreToolUse/PostToolUse: the tool-call + PHI/PII observability layer, wired
+// the same way as UserPromptSubmit/Stop above.
+const preToolHook = hooksWritten.hooks.PreToolUse[0].hooks[0];
+const postToolHook = hooksWritten.hooks.PostToolUse[0].hooks[0];
+assert(
+  preToolHook.command === "node" && Array.isArray(preToolHook.args) && preToolHook.args[0].includes("pre-tool-use.js"),
+  `PreToolUse's command must be split the same way, got ${JSON.stringify(preToolHook)}`
 );
 assert(
-  typeof stopHook.command === "string" && stopHook.command.startsWith("node ") && stopHook.command.includes("stop.js"),
-  `Stop's command must likewise be a single, fully-runnable command line, got ${JSON.stringify(stopHook)}`
+  postToolHook.command === "node" && Array.isArray(postToolHook.args) && postToolHook.args[0].includes("post-tool-use.js"),
+  `PostToolUse's command must be split the same way, got ${JSON.stringify(postToolHook)}`
 );
 
 const hooksSecondRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
@@ -583,7 +598,16 @@ const hooksThirdRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarn
 assert(hooksThirdRun.status === "configured", `adding our hooks alongside an existing unrelated PreToolUse hook must still report "configured", got "${hooksThirdRun.status}"`);
 const mergedHooksWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
 assert(!!mergedHooksWritten.hooks.PreToolUse, "an existing, unrelated PreToolUse hook must survive untouched");
-assert(mergedHooksWritten.hooks.UserPromptSubmit.length === 1 && mergedHooksWritten.hooks.Stop.length === 1, "our two hooks must be added alongside it");
+// We manage PreToolUse too (for the tool-call/PHI observability layer), so
+// this must be additive within the SAME event's array: the pre-existing
+// unrelated group stays, and our own group is appended alongside it — never
+// a replacement.
+assert(
+  mergedHooksWritten.hooks.PreToolUse.length === 2 && mergedHooksWritten.hooks.PreToolUse[0].matcher === "Bash" && mergedHooksWritten.hooks.PreToolUse[0].hooks[0].command === "echo hi",
+  `the pre-existing unrelated PreToolUse group must be left byte-for-byte in place, got ${JSON.stringify(mergedHooksWritten.hooks.PreToolUse)}`
+);
+assert(mergedHooksWritten.hooks.UserPromptSubmit.length === 1 && mergedHooksWritten.hooks.Stop.length === 1, "our two per-turn hooks must be added alongside it");
+assert(mergedHooksWritten.hooks.PostToolUse.length === 1, "our PostToolUse hook must also be added");
 
 // Re-running Configure against a DIFFERENT harness checkout (e.g. the
 // wizard was re-run to fix a stale harness_path) must update our existing
@@ -597,8 +621,8 @@ const repointedWritten = JSON.parse(fs.readFileSync(hooksSettingsPath, "utf8"));
 assert(repointedWritten.hooks.UserPromptSubmit.length === 1, `re-pointing must update the existing entry in place, not add a duplicate — got ${repointedWritten.hooks.UserPromptSubmit.length} UserPromptSubmit groups`);
 assert(repointedWritten.hooks.Stop.length === 1, `re-pointing must update the existing entry in place, not add a duplicate — got ${repointedWritten.hooks.Stop.length} Stop groups`);
 assert(
-  repointedWritten.hooks.UserPromptSubmit[0].hooks[0].command.includes(otherHarnessPath.split(path.sep).join("/")),
-  "the updated command must point at the new harness path"
+  repointedWritten.hooks.UserPromptSubmit[0].hooks[0].args[0].includes(otherHarnessPath.split(path.sep).join("/")),
+  "the updated args must point at the new harness path"
 );
 const hooksFifthRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, otherHarnessPath);
 assert(hooksFifthRun.status === "already-configured", `re-running once settled on the new harness path must report "already-configured", got "${hooksFifthRun.status}"`);
@@ -608,6 +632,29 @@ fs.writeFileSync(hooksSettingsPath, "{ this is not valid json");
 const hooksBrokenRun = ensureClaudeCodeHooksConfigured(hooksScratchRoot, fakeHarnessPath);
 assert(hooksBrokenRun.status === "unparsable-existing-file", `an unparsable settings.json must report "unparsable-existing-file", got "${hooksBrokenRun.status}"`);
 assert(fs.readFileSync(hooksSettingsPath, "utf8") === "{ this is not valid json", "an unparsable settings.json must be left completely untouched, never overwritten");
+
+// Regression test for a real bug found live against ehr-demo-7 (2026-12-22):
+// a harnessPathResolved with a lowercase drive letter (e.g. from a workspace
+// folder VS Code itself resolved with a lowercase drive) produced a
+// lowercase-drive path, and Claude Code's own hook dispatcher silently never
+// fired it — confirmed via `claude -d hooks`: zero hook debug output, no
+// evidence log entries, no error, while the byte-for-byte same path with an
+// uppercase drive letter worked end to end. The fix must normalize every
+// written path to an uppercase drive letter regardless of the case
+// harnessPathResolved happens to arrive in.
+const lowercaseDriveHarnessPath = "c" + fakeHarnessPath.slice(1); // "C:\..." -> "c:\..."
+assert(lowercaseDriveHarnessPath !== fakeHarnessPath, "the test fixture must itself be on a drive letter for this test to mean anything");
+const lowercaseDriveScratchRoot = hooksScratchRoot; // settings.json state doesn't matter here, only the written path
+fs.rmSync(path.join(lowercaseDriveScratchRoot, ".claude"), { recursive: true, force: true });
+const lowercaseDriveRun = ensureClaudeCodeHooksConfigured(lowercaseDriveScratchRoot, lowercaseDriveHarnessPath);
+assert(lowercaseDriveRun.status === "configured", `first run must report "configured", got "${lowercaseDriveRun.status}"`);
+const lowercaseDriveWritten = JSON.parse(fs.readFileSync(path.join(lowercaseDriveScratchRoot, ".claude", "settings.json"), "utf8"));
+const writtenArgPath = lowercaseDriveWritten.hooks.UserPromptSubmit[0].hooks[0].args[0];
+assert(
+  !/^c:/.test(writtenArgPath) && /^C:/.test(writtenArgPath),
+  `the written script path must always have an uppercase drive letter regardless of harnessPathResolved's own casing, got: ${writtenArgPath}`
+);
+console.log("drive-letter normalization regression assertion passed.");
 
 fs.rmSync(hooksScratchRoot, { recursive: true, force: true });
 console.log("\nAll ensureClaudeCodeHooksConfigured assertions passed.");
